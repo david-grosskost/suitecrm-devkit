@@ -8,6 +8,7 @@
 #         environment: demo
 #         seeders: core/accounts core/contacts   # empty: all of them
 #         count: 200                             # generated accounts, 0 to 1500
+#         demo: Cyclo Simon                      # optional: a demo for a client
 #       secrets: inherit
 #
 # Runs over SSH, as the deploy user: backs up the server first (tag pre-seed,
@@ -16,7 +17,8 @@
 # updated, never duplicated. A demo only: refused for production, here and on
 # the server.
 #
-# Same settings as deploy.yml (GitHub environment and repository).
+# Same settings as deploy.yml (GitHub environment and repository), and the same
+# demo for the same client name.
 name: Seed
 
 on:
@@ -34,6 +36,10 @@ on:
         description: Generated accounts (seeder core/volume), 0 to 1500
         type: number
         default: 0
+      demo:
+        description: Name of the client of a demo (as in deploy.yml), empty for the environment's own instance
+        type: string
+        default: ""
     secrets:
       DEPLOY_SSH_KEY:
         required: true
@@ -49,32 +55,44 @@ jobs:
     runs-on: ubuntu-latest
     environment:
       name: ${{ inputs.environment }}
-      url: https://${{ vars.APP_HOST }}
+      url: https://${{ steps.settings.outputs.app_host }}
     # Never during a deployment of the same instance: they share the group.
     concurrency:
-      group: deploy-${{ github.repository }}-${{ inputs.environment }}
+      group: deploy-${{ github.repository }}-${{ inputs.demo || inputs.environment }}
       cancel-in-progress: false
     permissions: {}
     env:
       ENVIRONMENT: ${{ inputs.environment }}
       SEEDERS: ${{ inputs.seeders }}
       COUNT: ${{ inputs.count }}
-      APP_SLUG: ${{ vars.APP_SLUG }}
-      APP_HOST: ${{ vars.APP_HOST }}
+      DEMO: ${{ inputs.demo }}
+      ENV_APP_SLUG: ${{ vars.APP_SLUG }}
+      ENV_APP_HOST: ${{ vars.APP_HOST }}
       DEPLOY_HOST: ${{ vars.DEPLOY_HOST }}
       DEPLOY_USER: ${{ vars.DEPLOY_USER }}
     steps:
       - name: Check the settings
+        id: settings
         run: |
           failed=0
           [ "$ENVIRONMENT" = demo ] \
             || { echo "::error::données de démo : environnement demo uniquement (reçu « $ENVIRONMENT »)"; failed=1; }
-          for key in APP_SLUG APP_HOST DEPLOY_HOST DEPLOY_USER; do
+          for key in ENV_APP_SLUG ENV_APP_HOST DEPLOY_HOST DEPLOY_USER; do
             if [ -z "${!key}" ]; then
-              echo "::error::variable $key manquante (environnement $ENVIRONMENT ou dépôt)"
+              echo "::error::variable ${key#ENV_} manquante (environnement $ENVIRONMENT ou dépôt)"
               failed=1
             fi
           done
+          APP_SLUG="$ENV_APP_SLUG" APP_HOST="$ENV_APP_HOST"
+          if [ -n "$DEMO" ]; then
+            # Same rule as deploy.yml.
+            name="$(printf '%s' "$DEMO" | LC_ALL=C.UTF-8 iconv -f UTF-8 -t ASCII//TRANSLIT \
+              | tr '[:upper:]' '[:lower:]' | sed -E 's/[^a-z0-9]+/-/g; s/^-+//; s/-+$//')"
+            name="${name#demo-}"
+            APP_SLUG="demo-$name" APP_HOST="demo-$name.${ENV_APP_HOST#*.}"
+            [ -n "$name" ] && [ "${#APP_SLUG}" -le 40 ] \
+              || { echo "::error::nom de démo invalide : « $DEMO »"; failed=1; }
+          fi
           [[ $APP_SLUG =~ ^[a-z0-9][a-z0-9-]*$ ]] \
             || { echo "::error::APP_SLUG invalide : $APP_SLUG"; failed=1; }
           # Checked here because they are passed to the server's shell.
@@ -84,9 +102,12 @@ jobs:
             || { echo "::error::count doit être un nombre de 0 à 1500 (reçu « $COUNT »)"; failed=1; }
           [ "$failed" = 0 ] || exit 1
           {
+            echo "APP_SLUG=$APP_SLUG"
+            echo "APP_HOST=$APP_HOST"
             echo "TARGET=$DEPLOY_USER@$DEPLOY_HOST"
             echo "REMOTE_DIR=/srv/suitecrm/$APP_SLUG"
           } >> "$GITHUB_ENV"
+          echo "app_host=$APP_HOST" >> "$GITHUB_OUTPUT"
 
       - name: Configure SSH
         env:
@@ -111,7 +132,7 @@ jobs:
           snapshot="$(sed -n 's/^snapshot \([0-9a-f]*\) saved$/\1/p' "$log" | tail -n 1)"
           echo "BACKUP_SNAPSHOT=$snapshot" >> "$GITHUB_ENV"
 
-      - name: Seed https://${{ vars.APP_HOST }}
+      - name: Seed https://${{ env.APP_HOST }}
         run: |
           log="$(mktemp)"
           # SEEDERS: names checked above, split into arguments on purpose.

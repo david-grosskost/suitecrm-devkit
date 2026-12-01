@@ -1,0 +1,246 @@
+# Prepares a demo for a client, once deployed (deploy.yml with the same demo):
+# its extensions, its two administrators and the logo of the client. Called by
+# the project's « Créer une démo » workflow (and later by the demo builder,
+# through the GitHub API):
+#   jobs:
+#     deploy:
+#       uses: david-grosskost/suitecrm-devkit/.github/workflows/deploy.yml@vX.Y.Z
+#       with: {environment: demo, demo: Cyclo Simon}
+#       secrets: inherit
+#     configure:
+#       needs: deploy
+#       uses: david-grosskost/suitecrm-devkit/.github/workflows/demo-configure.yml@vX.Y.Z
+#       with:
+#         demo: Cyclo Simon
+#         extensions: pwa login-background        # of the image's catalogue
+#         prospect_first_name: Simon
+#         prospect_last_name: Cyclo
+#         prospect_email: simon@example.com
+#         logo_url: https://…/logo.png            # optional
+#       secrets: inherit
+#
+# The two administrators:
+# - the salesperson, who refines the demo: the same login and password on
+#   every demo. The password itself is nowhere: only its hash, in the secret
+#   SALES_PASSWORD_HASH (make user@password-hash of the project). Names and
+#   address in the variables SALES_FIRST_NAME, SALES_LAST_NAME, SALES_EMAIL
+#   (SALES_LOGIN, optional: first.last by default).
+# - the prospect: a single-use password, generated on the server and kept
+#   there; SuiteCRM asks for his own at the first login. Read on the server,
+#   to hand it over: sudo -u deploy bash /srv/suitecrm/<demo>/server.sh prospect
+#
+# The logo: downloaded here (PNG, JPEG or GIF, 2 MB at most), checked, copied
+# to the server, where SuiteCRM checks it again and sets it.
+#
+# Safe to run again: the extensions already there are kept, the administrators
+# updated (the prospect gets a new single-use password), the logo replaced.
+#
+# Same settings as deploy.yml (GitHub environment and repository).
+name: Configure a demo
+
+on:
+  workflow_call:
+    inputs:
+      environment:
+        description: GitHub environment, demo only
+        type: string
+        default: demo
+      demo:
+        description: Name of the client (as in deploy.yml)
+        type: string
+        required: true
+      extensions:
+        description: Extensions to install, separated by spaces (empty, none)
+        type: string
+        default: ""
+      prospect_first_name:
+        description: First name of the prospect
+        type: string
+        required: true
+      prospect_last_name:
+        description: Last name of the prospect
+        type: string
+        required: true
+      prospect_email:
+        description: E-mail address of the prospect
+        type: string
+        required: true
+      prospect_login:
+        description: Login of the prospect (empty, first.last)
+        type: string
+        default: ""
+      logo_url:
+        description: Address of the client's logo, https (empty, none)
+        type: string
+        default: ""
+    secrets:
+      DEPLOY_SSH_KEY:
+        required: true
+      SALES_PASSWORD_HASH:
+        required: true
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  configure:
+    runs-on: ubuntu-latest
+    environment:
+      name: ${{ inputs.environment }}
+      url: https://${{ steps.settings.outputs.app_host }}
+    # Never during a deployment or a seed of the same demo: they share the group.
+    concurrency:
+      group: deploy-${{ github.repository }}-${{ inputs.demo || inputs.environment }}
+      cancel-in-progress: false
+    permissions: {}
+    env:
+      ENVIRONMENT: ${{ inputs.environment }}
+      DEMO: ${{ inputs.demo }}
+      EXTENSIONS: ${{ inputs.extensions }}
+      PROSPECT_FIRST_NAME: ${{ inputs.prospect_first_name }}
+      PROSPECT_LAST_NAME: ${{ inputs.prospect_last_name }}
+      PROSPECT_EMAIL: ${{ inputs.prospect_email }}
+      PROSPECT_LOGIN: ${{ inputs.prospect_login }}
+      LOGO_URL: ${{ inputs.logo_url }}
+      SALES_FIRST_NAME: ${{ vars.SALES_FIRST_NAME }}
+      SALES_LAST_NAME: ${{ vars.SALES_LAST_NAME }}
+      SALES_EMAIL: ${{ vars.SALES_EMAIL }}
+      SALES_LOGIN: ${{ vars.SALES_LOGIN }}
+      ENV_APP_SLUG: ${{ vars.APP_SLUG }}
+      ENV_APP_HOST: ${{ vars.APP_HOST }}
+      DEPLOY_HOST: ${{ vars.DEPLOY_HOST }}
+      DEPLOY_USER: ${{ vars.DEPLOY_USER }}
+    steps:
+      - name: Check the settings
+        id: settings
+        env:
+          SALES_PASSWORD_HASH: ${{ secrets.SALES_PASSWORD_HASH }}
+        run: |
+          failed=0
+          error () { echo "::error::$*"; failed=1; }
+          [ "$ENVIRONMENT" = demo ] || error "démo : environnement demo uniquement (reçu « $ENVIRONMENT »)"
+          for key in ENV_APP_SLUG ENV_APP_HOST DEPLOY_HOST DEPLOY_USER SALES_FIRST_NAME SALES_LAST_NAME SALES_EMAIL; do
+            [ -n "${!key}" ] || error "variable ${key#ENV_} manquante (environnement $ENVIRONMENT ou dépôt)"
+          done
+          [ -n "$SALES_PASSWORD_HASH" ] || error "secret SALES_PASSWORD_HASH manquant (make user@password-hash)"
+
+          # Same rule as deploy.yml.
+          name="$(printf '%s' "$DEMO" | LC_ALL=C.UTF-8 iconv -f UTF-8 -t ASCII//TRANSLIT \
+            | tr '[:upper:]' '[:lower:]' | sed -E 's/[^a-z0-9]+/-/g; s/^-+//; s/-+$//')"
+          name="${name#demo-}"
+          app_slug="demo-$name" app_host="demo-$name.${ENV_APP_HOST#*.}"
+          { [ -n "$name" ] && [ "${#app_slug}" -le 40 ]; } || error "nom de démo invalide : « $DEMO »"
+          [ "$app_slug" != "$ENV_APP_SLUG" ] || error "$app_slug est la démo du projet lui-même"
+
+          # Passed to the server's shell (extensions) or as KEY=value lines (names).
+          [[ $EXTENSIONS =~ ^[[:space:]]*([a-z0-9][a-z0-9-]*[[:space:]]*)*$ ]] \
+            || error "extensions invalides : « $EXTENSIONS » (ex. pwa login-background)"
+          for key in PROSPECT_FIRST_NAME PROSPECT_LAST_NAME SALES_FIRST_NAME SALES_LAST_NAME; do
+            [[ ${!key} =~ ^[^[:cntrl:]=]{0,60}$ ]] || error "$key : 60 caractères au plus, sur une ligne"
+          done
+          [ -n "$PROSPECT_LAST_NAME" ] || error "nom du prospect manquant"
+          for key in PROSPECT_EMAIL SALES_EMAIL; do
+            [[ ${!key} =~ ^[^[:space:]@=]+@[^[:space:]@=]+\.[a-z]{2,}$ ]] || error "$key invalide : « ${!key} »"
+          done
+          for key in PROSPECT_LOGIN SALES_LOGIN; do
+            [[ ${!key} =~ ^([a-z0-9][a-z0-9._-]{1,59})?$ ]] \
+              || error "$key invalide : « ${!key} » (minuscules, chiffres, point, tiret)"
+          done
+          [[ $LOGO_URL =~ ^(https://[^[:space:]]+)?$ ]] || error "logo_url : adresse https attendue"
+          [ "$failed" = 0 ] || exit 1
+
+          {
+            echo "APP_SLUG=$app_slug"
+            echo "APP_HOST=$app_host"
+            echo "TARGET=$DEPLOY_USER@$DEPLOY_HOST"
+            echo "REMOTE_DIR=/srv/suitecrm/$app_slug"
+          } >> "$GITHUB_ENV"
+          echo "app_host=$app_host" >> "$GITHUB_OUTPUT"
+
+      # Before touching the server: a logo that cannot be used stops here.
+      - name: Download the logo
+        if: inputs.logo_url != ''
+        run: |
+          file="$RUNNER_TEMP/logo"
+          curl -fsSL --proto '=https' --max-time 30 --max-filesize 2097152 -o "$file" "$LOGO_URL" \
+            || { echo "::error::logo : téléchargement impossible (adresse, ou plus de 2 Mo)"; exit 1; }
+          type="$(file -b --mime-type "$file")"
+          case "$type" in
+            image/png) extension=png ;;
+            image/jpeg) extension=jpg ;;
+            image/gif) extension=gif ;;
+            *) echo "::error::logo : image PNG, JPEG ou GIF attendue (reçu $type)"; exit 1 ;;
+          esac
+          mv "$file" "$RUNNER_TEMP/logo.$extension"
+          echo "LOGO_FILE=logo.$extension" >> "$GITHUB_ENV"
+          echo "Logo : $type, $(stat -c %s "$RUNNER_TEMP/logo.$extension") octets"
+
+      - name: Configure SSH
+        env:
+          DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          DEPLOY_KNOWN_HOSTS: ${{ vars.DEPLOY_KNOWN_HOSTS }}
+        run: |
+          [ -n "$DEPLOY_KNOWN_HOSTS" ] || { echo "::error::variable DEPLOY_KNOWN_HOSTS manquante"; exit 1; }
+          install -m 700 -d ~/.ssh
+          printf '%s\n' "$DEPLOY_KNOWN_HOSTS" > ~/.ssh/known_hosts
+          ( umask 077 && printf '%s\n' "$DEPLOY_SSH_KEY" > ~/.ssh/id_ed25519 )
+
+      - name: Install the extensions
+        if: inputs.extensions != ''
+        run: |
+          # EXTENSIONS: names checked above, split into arguments on purpose.
+          # shellcheck disable=SC2029,SC2086 # expanded here on purpose: checked values
+          ssh "$TARGET" "bash '$REMOTE_DIR/server.sh' extensions $EXTENSIONS"
+
+      # On stdin, never in a command line: names, address and hash.
+      - name: Create the salesperson
+        env:
+          SALES_PASSWORD_HASH: ${{ secrets.SALES_PASSWORD_HASH }}
+        run: |
+          # shellcheck disable=SC2029 # expanded here on purpose: checked values
+          printf 'USER_NAME=%s\nUSER_FIRST_NAME=%s\nUSER_LAST_NAME=%s\nUSER_EMAIL=%s\nUSER_PASSWORD_HASH=%s\n' \
+            "$SALES_LOGIN" "$SALES_FIRST_NAME" "$SALES_LAST_NAME" "$SALES_EMAIL" "$SALES_PASSWORD_HASH" \
+            | ssh "$TARGET" "bash '$REMOTE_DIR/server.sh' user" | tee "$RUNNER_TEMP/sales"
+
+      - name: Create the prospect
+        run: |
+          # shellcheck disable=SC2029 # expanded here on purpose: checked values
+          printf 'USER_NAME=%s\nUSER_FIRST_NAME=%s\nUSER_LAST_NAME=%s\nUSER_EMAIL=%s\n' \
+            "$PROSPECT_LOGIN" "$PROSPECT_FIRST_NAME" "$PROSPECT_LAST_NAME" "$PROSPECT_EMAIL" \
+            | ssh "$TARGET" "bash '$REMOTE_DIR/server.sh' user" | tee "$RUNNER_TEMP/prospect"
+
+      - name: Set the logo
+        if: inputs.logo_url != ''
+        run: |
+          scp -q "$RUNNER_TEMP/$LOGO_FILE" "$TARGET:$REMOTE_DIR/$LOGO_FILE"
+          # shellcheck disable=SC2029 # expanded here on purpose: checked values
+          ssh "$TARGET" "cd '$REMOTE_DIR' && bash server.sh logo '$LOGO_FILE'"
+
+      - name: Summary
+        if: always()
+        run: |
+          login () { sed -n 's/^ *Administrateur \([a-z0-9._-]*\) .*/\1/p' "$1" 2>/dev/null | tail -n 1; }
+          if [ "${{ job.status }}" = success ]; then
+            {
+              echo "✅ Démo prête : https://$APP_HOST"
+              echo ""
+              echo "| | Identifiant | Mot de passe |"
+              echo "| --- | --- | --- |"
+              echo "| Commercial | \`$(login "$RUNNER_TEMP/sales")\` | le sien, le même sur toutes les démos |"
+              echo "| Prospect | \`$(login "$RUNNER_TEMP/prospect")\` | à usage unique, à lire sur le serveur |"
+              echo ""
+              echo "Mot de passe du prospect, sur le serveur :"
+              echo "\`sudo -u $DEPLOY_USER bash $REMOTE_DIR/server.sh prospect\`"
+              if [ -n "$EXTENSIONS" ]; then
+                echo ""
+                echo "Extensions : \`$EXTENSIONS\`"
+              fi
+            } >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "❌ Démo $APP_SLUG non configurée : voir les étapes" >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Remove the SSH key
+        if: always()
+        run: rm -f ~/.ssh/id_ed25519

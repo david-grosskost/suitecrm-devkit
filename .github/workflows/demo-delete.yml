@@ -1,0 +1,121 @@
+# Deletes a demo for a client, data included: its containers, its directory
+# /srv/suitecrm/demo-<name> and everything in it. Called by the project's
+# « Supprimer une démo » workflow (and later by the demo builder):
+#   jobs:
+#     delete:
+#       uses: david-grosskost/suitecrm-devkit/.github/workflows/demo-delete.yml@vX.Y.Z
+#       with:
+#         demo: Cyclo Simon            # as in deploy.yml
+#         confirm: demo-cyclo-simon    # the name of the demo, typed again
+#       secrets: inherit
+#
+# Never the environment's own instance (demo-core for suitecrm-core), never a
+# production: refused here and on the server (server.sh remove). A demo that
+# is no longer there is not an error: the run says so.
+#
+# No backup first: the servers back up the productions only (server
+# repository, BACKUP_ENVIRONMENTS). A deleted demo is created again.
+#
+# Same settings as deploy.yml (GitHub environment and repository).
+name: Delete a demo
+
+on:
+  workflow_call:
+    inputs:
+      environment:
+        description: GitHub environment, demo only
+        type: string
+        default: demo
+      demo:
+        description: Name of the client (as in deploy.yml)
+        type: string
+        required: true
+      confirm:
+        description: The name of the demo (demo-…), typed again
+        type: string
+        required: true
+    secrets:
+      DEPLOY_SSH_KEY:
+        required: true
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  delete:
+    runs-on: ubuntu-latest
+    environment:
+      name: ${{ inputs.environment }}
+    # Never during a deployment, a seed or a configuration of the same demo.
+    concurrency:
+      group: deploy-${{ github.repository }}-${{ inputs.demo || inputs.environment }}
+      cancel-in-progress: false
+    permissions: {}
+    env:
+      ENVIRONMENT: ${{ inputs.environment }}
+      DEMO: ${{ inputs.demo }}
+      CONFIRM: ${{ inputs.confirm }}
+      ENV_APP_SLUG: ${{ vars.APP_SLUG }}
+      ENV_APP_HOST: ${{ vars.APP_HOST }}
+      DEPLOY_HOST: ${{ vars.DEPLOY_HOST }}
+      DEPLOY_USER: ${{ vars.DEPLOY_USER }}
+    steps:
+      - name: Check the settings
+        run: |
+          failed=0
+          error () { echo "::error::$*"; failed=1; }
+          [ "$ENVIRONMENT" = demo ] || error "démo : environnement demo uniquement (reçu « $ENVIRONMENT »)"
+          for key in ENV_APP_SLUG ENV_APP_HOST DEPLOY_HOST DEPLOY_USER; do
+            [ -n "${!key}" ] || error "variable ${key#ENV_} manquante (environnement $ENVIRONMENT ou dépôt)"
+          done
+
+          # Same rule as deploy.yml.
+          name="$(printf '%s' "$DEMO" | LC_ALL=C.UTF-8 iconv -f UTF-8 -t ASCII//TRANSLIT \
+            | tr '[:upper:]' '[:lower:]' | sed -E 's/[^a-z0-9]+/-/g; s/^-+//; s/-+$//')"
+          name="${name#demo-}"
+          app_slug="demo-$name"
+          { [ -n "$name" ] && [ "${#app_slug}" -le 40 ]; } || error "nom de démo invalide : « $DEMO »"
+          [ "$app_slug" != "$ENV_APP_SLUG" ] || error "$app_slug est la démo du projet lui-même : jamais supprimée ici"
+          [ "$CONFIRM" = "$app_slug" ] \
+            || error "confirmation : taper le nom de la démo, $app_slug (reçu « $CONFIRM »)"
+          [ "$failed" = 0 ] || exit 1
+
+          {
+            echo "APP_SLUG=$app_slug"
+            echo "APP_HOST=$app_slug.${ENV_APP_HOST#*.}"
+            echo "TARGET=$DEPLOY_USER@$DEPLOY_HOST"
+            echo "REMOTE_DIR=/srv/suitecrm/$app_slug"
+          } >> "$GITHUB_ENV"
+
+      - name: Configure SSH
+        env:
+          DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          DEPLOY_KNOWN_HOSTS: ${{ vars.DEPLOY_KNOWN_HOSTS }}
+        run: |
+          [ -n "$DEPLOY_KNOWN_HOSTS" ] || { echo "::error::variable DEPLOY_KNOWN_HOSTS manquante"; exit 1; }
+          install -m 700 -d ~/.ssh
+          printf '%s\n' "$DEPLOY_KNOWN_HOSTS" > ~/.ssh/known_hosts
+          ( umask 077 && printf '%s\n' "$DEPLOY_SSH_KEY" > ~/.ssh/id_ed25519 )
+
+      - name: Delete ${{ env.APP_SLUG }}
+        run: |
+          # shellcheck disable=SC2029 # expanded here on purpose: checked values
+          ssh "$TARGET" "if [ -f '$REMOTE_DIR/server.sh' ]; then
+              cd '$REMOTE_DIR' && bash server.sh remove '$APP_SLUG'
+            else
+              echo 'Démo $APP_SLUG absente du serveur : rien à supprimer.'
+            fi"
+
+      - name: Summary
+        if: always()
+        run: |
+          if [ "${{ job.status }}" = success ]; then
+            echo "🗑️ Démo $APP_SLUG supprimée (https://$APP_HOST)" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "❌ Démo ${APP_SLUG:-?} non supprimée : voir les étapes" >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Remove the SSH key
+        if: always()
+        run: rm -f ~/.ssh/id_ed25519
