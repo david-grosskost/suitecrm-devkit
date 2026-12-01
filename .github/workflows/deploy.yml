@@ -4,8 +4,16 @@
 #       uses: david-grosskost/suitecrm-devkit/.github/workflows/deploy.yml@vX.Y.Z
 #       with:
 #         environment: demo          # GitHub environment: demo or production
-#         version: 0.2.0             # or v0.2.0: image and tag of the release
+#         version: 0.2.0             # or v0.2.0: image and tag of the release;
+#                                    # empty: the latest release
+#         demo: Cyclo Simon          # optional: a demo for a client (below)
 #       secrets: inherit
+#
+# A demo for a client (environment demo only): its name gives the instance,
+# demo-<name> (« Cyclo Simon » → demo-cyclo-simon), and its address, on the
+# domain of the demo environment's APP_HOST (demo-cyclo-simon.example.com).
+# The same name in seed.yml, demo-configure.yml and demo-delete.yml finds the
+# same demo. Outputs: app_slug, app_host, version.
 #
 # Runs over SSH, as the deploy user: copies the compose files, .env and
 # .env.local.example of the release, with deploy/server.sh of the devkit, into
@@ -34,12 +42,26 @@ on:
         type: string
         required: true
       version:
-        description: Version to deploy, with or without its leading v
+        description: Version to deploy, with or without its leading v (empty, the latest release)
         type: string
-        required: true
+        default: ""
+      demo:
+        description: Name of the client of a demo (environment demo), empty for the environment's own instance
+        type: string
+        default: ""
     secrets:
       DEPLOY_SSH_KEY:
         required: true
+    outputs:
+      app_slug:
+        description: Instance deployed
+        value: ${{ jobs.deploy.outputs.app_slug }}
+      app_host:
+        description: Its address
+        value: ${{ jobs.deploy.outputs.app_host }}
+      version:
+        description: Version deployed
+        value: ${{ jobs.deploy.outputs.version }}
 
 # bash with pipefail (GitHub's default shell has none): a failing command
 # piped into tee (backup, seed) fails its step.
@@ -52,44 +74,85 @@ jobs:
     runs-on: ubuntu-latest
     environment:
       name: ${{ inputs.environment }}
-      url: https://${{ vars.APP_HOST }}
-    # One deployment at a time per instance; a newer one waits, never cancels.
+      url: https://${{ steps.settings.outputs.app_host }}
+    # One deployment at a time per instance (a demo: per client); a newer one
+    # waits, never cancels. Shared with seed.yml and the demo workflows.
     concurrency:
-      group: deploy-${{ github.repository }}-${{ inputs.environment }}
+      group: deploy-${{ github.repository }}-${{ inputs.demo || inputs.environment }}
       cancel-in-progress: false
     permissions:
       contents: read
+    outputs:
+      app_slug: ${{ steps.settings.outputs.app_slug }}
+      app_host: ${{ steps.settings.outputs.app_host }}
+      version: ${{ steps.settings.outputs.version }}
     env:
       ENVIRONMENT: ${{ inputs.environment }}
       VERSION: ${{ inputs.version }}
-      APP_SLUG: ${{ vars.APP_SLUG }}
-      APP_HOST: ${{ vars.APP_HOST }}
+      DEMO: ${{ inputs.demo }}
+      # The environment's own instance; a demo for a client takes its domain.
+      ENV_APP_SLUG: ${{ vars.APP_SLUG }}
+      ENV_APP_HOST: ${{ vars.APP_HOST }}
       DEPLOY_HOST: ${{ vars.DEPLOY_HOST }}
       DEPLOY_USER: ${{ vars.DEPLOY_USER }}
+      GH_TOKEN: ${{ github.token }}
     steps:
       - name: Check the settings
+        id: settings
         run: |
           failed=0
-          for key in APP_SLUG APP_HOST DEPLOY_HOST DEPLOY_USER; do
+          for key in ENV_APP_SLUG ENV_APP_HOST DEPLOY_HOST DEPLOY_USER; do
             if [ -z "${!key}" ]; then
-              echo "::error::variable $key manquante (environnement $ENVIRONMENT ou dépôt)"
+              echo "::error::variable ${key#ENV_} manquante (environnement $ENVIRONMENT ou dépôt)"
               failed=1
             fi
           done
-          [[ $APP_SLUG =~ ^[a-z0-9][a-z0-9-]*$ ]] \
-            || { echo "::error::APP_SLUG invalide : $APP_SLUG"; failed=1; }
           case "$ENVIRONMENT" in
             demo) app_env=demo ;;
             production) app_env=prod ;;
             *) echo "::error::environnement inconnu : $ENVIRONMENT (demo ou production)"; failed=1 ;;
           esac
           [ "$failed" = 0 ] || exit 1
+
+          app_slug="$ENV_APP_SLUG" app_host="$ENV_APP_HOST"
+          if [ -n "$DEMO" ]; then
+            [ "$ENVIRONMENT" = demo ] \
+              || { echo "::error::une démo pour un client : environnement demo uniquement"; exit 1; }
+            # Same rule in seed.yml, demo-configure.yml and demo-delete.yml.
+            name="$(printf '%s' "$DEMO" | LC_ALL=C.UTF-8 iconv -f UTF-8 -t ASCII//TRANSLIT \
+              | tr '[:upper:]' '[:lower:]' | sed -E 's/[^a-z0-9]+/-/g; s/^-+//; s/-+$//')"
+            name="${name#demo-}"
+            app_slug="demo-$name" app_host="demo-$name.${ENV_APP_HOST#*.}"
+            [ -n "$name" ] && [ "${#app_slug}" -le 40 ] \
+              || { echo "::error::nom de démo invalide : « $DEMO » (lettres et chiffres, 35 au plus)"; exit 1; }
+            [ "$app_slug" != "$ENV_APP_SLUG" ] \
+              || { echo "::error::$app_slug est la démo du projet lui-même : choisir un autre nom"; exit 1; }
+          fi
+          [[ $app_slug =~ ^[a-z0-9][a-z0-9-]*$ ]] \
+            || { echo "::error::APP_SLUG invalide : $app_slug"; exit 1; }
+
+          version="${VERSION#v}"
+          if [ -z "$version" ]; then
+            version="$(gh release view --repo "$GITHUB_REPOSITORY" --json tagName --jq .tagName)"
+            version="${version#v}"
+            echo "Dernière version publiée : $version"
+          fi
+          [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] \
+            || { echo "::error::version invalide : « $version » (attendu : 1.2.3, ou un tag v1.2.3)"; exit 1; }
+
           {
             echo "APP_ENV=$app_env"
-            echo "APP_VERSION=${VERSION#v}"
+            echo "APP_SLUG=$app_slug"
+            echo "APP_HOST=$app_host"
+            echo "APP_VERSION=$version"
             echo "TARGET=$DEPLOY_USER@$DEPLOY_HOST"
-            echo "REMOTE_DIR=/srv/suitecrm/$APP_SLUG"
+            echo "REMOTE_DIR=/srv/suitecrm/$app_slug"
           } >> "$GITHUB_ENV"
+          {
+            echo "app_slug=$app_slug"
+            echo "app_host=$app_host"
+            echo "version=$version"
+          } >> "$GITHUB_OUTPUT"
 
       # The files of the release itself, not those of the branch.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -133,7 +196,7 @@ jobs:
           scp -q compose.yaml "compose.$APP_ENV.yaml" .env .env.local.example \
             "$devkit/deploy/server.sh" "$TARGET:$REMOTE_DIR/"
 
-      - name: Deploy ${{ env.APP_VERSION }} to https://${{ vars.APP_HOST }}
+      - name: Deploy ${{ env.APP_VERSION }} to https://${{ env.APP_HOST }}
         id: deploy
         run: |
           # shellcheck disable=SC2029 # expanded here on purpose: checked values

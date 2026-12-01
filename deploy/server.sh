@@ -19,10 +19,35 @@
 #           by default, plus SEED_COUNT generated accounts. Safe to run again:
 #           records are updated, never duplicated. Refused outside a demo.
 #
+# A demo for a client (demo-<client>, demo-configure.yml and demo-delete.yml),
+# once deployed:
+#
+# extensions: installs extensions of the image's catalogue, as the Module
+#           Loader does (scripts/packages.php of the image).
+# user:     creates or updates an administrator (scripts/user.php of the
+#           image), from KEY=value lines read on stdin, so that nothing shows
+#           in a command line: USER_FIRST_NAME, USER_LAST_NAME, USER_EMAIL,
+#           USER_NAME (optional), USER_PASSWORD_HASH (optional). With the hash,
+#           the password of its holder (the salesperson, the same on every
+#           demo). Without, the prospect: a single-use password generated here,
+#           kept in .env.local (PROSPECT_LOGIN, PROSPECT_PASSWORD), never printed.
+# prospect: prints the login and single-use password of the prospect, to hand
+#           over; once the prospect has chosen his own, forgets it.
+# logo:     sets the logo of the instance (scripts/logo.php of the image) from
+#           an image copied next to this script (logo.png, logo.jpg or logo.gif).
+# remove:   deletes the demo, data included, given its name again as a
+#           confirmation. A demo only.
+#
 # @usage APP_ENV=demo APP_SLUG=demo-core APP_HOST=demo-core.example.com \
 #          APP_VERSION=0.2.0 bash server.sh deploy
 # @usage bash server.sh rollback [0.2.0]
 # @usage SEED_COUNT=200 bash server.sh seed [core/accounts core/volume …]
+# @usage bash server.sh extensions pwa login-background
+# @usage printf 'USER_FIRST_NAME=Simon\nUSER_LAST_NAME=Cyclo\nUSER_EMAIL=simon@example.com\n' \
+#          | bash server.sh user
+# @usage bash server.sh prospect
+# @usage bash server.sh logo logo.png
+# @usage bash server.sh remove demo-cyclo-simon
 set -euo pipefail
 cd "$(dirname "$0")"
 
@@ -34,6 +59,8 @@ SEED_MAX_COUNT=1500
 # Written in place of a single-use admin password, once replaced: neither
 # empty nor change-me, so never generated again.
 ADMIN_PASSWORD_REPLACED="replaced-at-first-login"
+# Scripts of the image (suitecrm-core 0.29.0 and later for user.php and logo.php).
+IMAGE_SCRIPTS="/usr/local/share/suitecrm"
 
 # Prints an error and exits.
 #
@@ -207,9 +234,165 @@ seed () {
   docker exec -u www-data -e SEED_COUNT="$count" "$APP_SLUG-app" php "$SEED_SCRIPT" "$@"
 }
 
+# Loads .env and .env.local, and checks that the app container runs.
+#
+# @param string $1 Command name, for error messages
+load_instance () {
+  [ -f "$LOCAL_ENV_FILE" ] || die "$1 : $LOCAL_ENV_FILE absent : instance jamais déployée"
+  read_env_file .env
+  read_env_file "$LOCAL_ENV_FILE"
+  [ "$(docker inspect -f '{{.State.Running}}' "$APP_SLUG-app" 2>/dev/null)" = true ] \
+    || die "$1 : conteneur $APP_SLUG-app arrêté ou absent"
+}
+
+# Fails unless the image of the instance carries a script (older versions of
+# the project lack the newest ones).
+#
+# @param string $1 Command name, for error messages
+# @param string $2 Script name, in $IMAGE_SCRIPTS
+require_image_script () {
+  docker exec "$APP_SLUG-app" test -f "$IMAGE_SCRIPTS/$2" \
+    || die "$1 : $2 absent de l'image $APP_VERSION (version du projet trop ancienne)"
+}
+
+# Fails outside a demo: these commands make or delete demos only.
+#
+# @param string $1 Command name, for error messages
+require_demo () {
+  [ "${APP_ENV:-}" = demo ] && [[ $APP_SLUG =~ ^demo- ]] \
+    || die "$1 : réservé aux démos (APP_ENV=${APP_ENV:-vide}, APP_SLUG=$APP_SLUG)"
+}
+
+extensions () {
+  local slug
+  [ "$#" -gt 0 ] || die "extensions : indiquer au moins une extension"
+  for slug in "$@"; do
+    [[ $slug =~ ^[a-z0-9][a-z0-9-]*$ ]] || die "extensions : nom invalide « $slug »"
+  done
+  load_instance extensions
+  docker exec -u www-data "$APP_SLUG-app" php "$IMAGE_SCRIPTS/packages.php" install "$@"
+}
+
+user () {
+  local key value output login once=""
+  load_instance user
+  require_image_script user user.php
+
+  # Only these keys, read from stdin: names, address and hash never appear in
+  # a command line (ps, logs).
+  USER_NAME="" USER_FIRST_NAME="" USER_LAST_NAME="" USER_EMAIL="" USER_PASSWORD_HASH=""
+  while IFS='=' read -r key value || [ -n "$key" ]; do
+    case "$key" in
+      USER_NAME|USER_FIRST_NAME|USER_LAST_NAME|USER_EMAIL|USER_PASSWORD_HASH) printf -v "$key" '%s' "$value" ;;
+      '') ;;
+      *) die "user : clé inconnue « $key »" ;;
+    esac
+  done
+  USER_PASSWORD=""
+  if [ -z "$USER_PASSWORD_HASH" ]; then
+    # The prospect: a password that opens one session, then SuiteCRM asks
+    # for his own.
+    USER_PASSWORD="$(openssl rand -hex 9)"
+    once=1
+  fi
+  export USER_NAME USER_FIRST_NAME USER_LAST_NAME USER_EMAIL USER_PASSWORD_HASH USER_PASSWORD
+  export USER_PASSWORD_ONCE="$once"
+
+  output="$(docker exec -u www-data \
+    -e USER_NAME -e USER_FIRST_NAME -e USER_LAST_NAME -e USER_EMAIL \
+    -e USER_PASSWORD_HASH -e USER_PASSWORD -e USER_PASSWORD_ONCE \
+    "$APP_SLUG-app" php "$IMAGE_SCRIPTS/user.php")"
+  printf '%s\n' "$output"
+
+  if [ -n "$once" ]; then
+    login="$(printf '%s\n' "$output" | sed -n 's/^ *Administrateur \([a-z0-9._-]*\) .*/\1/p' | tail -n 1)"
+    [ -n "$login" ] || die "user : identifiant introuvable dans la sortie de user.php"
+    set_env_value "$LOCAL_ENV_FILE" PROSPECT_LOGIN "$login"
+    set_env_value "$LOCAL_ENV_FILE" PROSPECT_PASSWORD "$USER_PASSWORD"
+    info "Mot de passe à usage unique de $login gardé dans $LOCAL_ENV_FILE (server.sh prospect)."
+  fi
+}
+
+prospect () {
+  local login password generated
+  [ -f "$LOCAL_ENV_FILE" ] || die "prospect : $LOCAL_ENV_FILE absent : instance jamais déployée"
+  read_env_file "$LOCAL_ENV_FILE"
+  login="$(env_value "$LOCAL_ENV_FILE" PROSPECT_LOGIN)"
+  password="$(env_value "$LOCAL_ENV_FILE" PROSPECT_PASSWORD)"
+  [ -n "$login" ] || die "prospect : aucun prospect sur $APP_SLUG"
+
+  if [ "$password" != "$ADMIN_PASSWORD_REPLACED" ]; then
+    # Login checked by user.php: lowercase letters, digits, dot, hyphen, underscore.
+    generated="$(docker exec "$APP_SLUG-db" sh -c 'MYSQL_PWD="$MARIADB_PASSWORD" mariadb -N -u"$MARIADB_USER" "$MARIADB_DATABASE" -e "SELECT system_generated_password FROM users WHERE deleted = 0 AND user_name = '\'"$login"\''"' 2>/dev/null || true)"
+    if [ "$generated" = 0 ]; then
+      set_env_value "$LOCAL_ENV_FILE" PROSPECT_PASSWORD "$ADMIN_PASSWORD_REPLACED"
+      password="$ADMIN_PASSWORD_REPLACED"
+    fi
+  fi
+
+  info "Adresse : https://$APP_HOST"
+  info "Identifiant : $login"
+  if [ "$password" = "$ADMIN_PASSWORD_REPLACED" ]; then
+    info "Mot de passe : déjà choisi par le prospect (le premier n'ouvre plus rien)."
+  else
+    info "Mot de passe à usage unique : $password"
+  fi
+}
+
+logo () {
+  local file="${1:-}" target
+  [[ $file =~ ^logo\.(png|jpe?g|gif)$ ]] \
+    || die "logo : attendu logo.png, logo.jpg ou logo.gif à côté de server.sh (reçu « $file »)"
+  [ -f "$file" ] || die "logo : $file absent"
+  load_instance logo
+  require_image_script logo logo.php
+
+  target="/tmp/$file"
+  docker cp "$file" "$APP_SLUG-app:$target" >/dev/null
+  # docker cp leaves it to root; SuiteCRM (www-data) rewrites it to clean it.
+  docker exec "$APP_SLUG-app" chown www-data "$target"
+  if ! docker exec -u www-data "$APP_SLUG-app" php "$IMAGE_SCRIPTS/logo.php" "$target"; then
+    docker exec "$APP_SLUG-app" rm -f "$target"
+    rm -f "$file"
+    die "logo : image refusée"
+  fi
+  docker exec "$APP_SLUG-app" rm -f "$target"
+  rm -f "$file"
+}
+
+remove () {
+  local dir
+  dir="$(pwd)"
+  [ -f "$LOCAL_ENV_FILE" ] || die "remove : $LOCAL_ENV_FILE absent : rien à supprimer ici"
+  read_env_file .env
+  read_env_file "$LOCAL_ENV_FILE"
+  require_demo remove
+  [ "${1:-}" = "$APP_SLUG" ] \
+    || die "remove : confirmer en redonnant le nom de la démo, $APP_SLUG (reçu « ${1:-} »)"
+  [ "$dir" = "/srv/suitecrm/$APP_SLUG" ] \
+    || die "remove : dossier inattendu $dir (attendu /srv/suitecrm/$APP_SLUG)"
+
+  info "Suppression de $APP_SLUG ($APP_HOST)"
+  compose down --remove-orphans --volumes
+  # The data belongs to the users of the containers (www-data, mysql), not to
+  # the deploy user: removed by a container, as root, with the same image.
+  if [ -d data ]; then
+    docker run --rm -v "$dir/data:/data" --entrypoint find \
+      "$APP_IMAGE:$APP_VERSION" /data -mindepth 1 -delete
+  fi
+  cd /
+  rm -rf "$dir"
+  info "Démo $APP_SLUG supprimée."
+}
+
 case "${1:-}" in
   deploy) deploy ;;
   rollback) rollback "${2:-}" ;;
   seed) shift; seed "$@" ;;
-  *) die "usage : server.sh deploy|rollback [version]|seed [seeder …]" ;;
+  extensions) shift; extensions "$@" ;;
+  user) user ;;
+  prospect) prospect ;;
+  logo) logo "${2:-}" ;;
+  remove) remove "${2:-}" ;;
+  *) die "usage : server.sh deploy|rollback [version]|seed [seeder …]|extensions <slug …>|user|prospect|logo <fichier>|remove <démo>" ;;
 esac

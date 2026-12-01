@@ -19,6 +19,8 @@ en tête du fichier du workflow.
 | `release.yml` | chaque push sur `main` | release-please tient à jour la pull request de version ; à son merge : tag, release GitHub, image Docker scannée puis publiée sur GHCR, paquet d'extension joint à la release |
 | `deploy.yml` | à la demande, ou après une release | déploie une version sur un serveur en SSH ; sauvegarde le serveur avant, lance le smoke test après, remet la version précédente en cas d'échec |
 | `seed.yml` | à la demande | charge les données de démo dans une démo déployée ; refusé en production |
+| `demo-configure.yml` | à la demande, après `deploy.yml` | prépare une démo pour un client : extensions, administrateurs (commercial et prospect), logo |
+| `demo-delete.yml` | à la demande | supprime une démo pour un client, données comprises, après confirmation par son nom |
 | `zap.yml` | planifié (hebdomadaire) | scan passif OWASP ZAP d'une instance en ligne ; échoue sur une alerte à haut risque |
 
 ## Contrôles obligatoires
@@ -71,3 +73,48 @@ quittent jamais.
 Réglages attendus : environnement GitHub (`demo` ou `production`, avec relecteur obligatoire
 pour la production) portant `APP_SLUG` et `APP_HOST` ; au niveau du dépôt, le secret
 `DEPLOY_SSH_KEY` et les variables `DEPLOY_HOST`, `DEPLOY_USER`, `DEPLOY_KNOWN_HOSTS`.
+
+## Démos pour un client
+
+Une démo pour un client est une instance de plus de l'environnement `demo`, à côté de la
+démo du projet lui-même (`demo-core` pour suitecrm-core). Son nom vient du nom du client :
+« Cyclo Simon » donne `demo-cyclo-simon`, à l'adresse `demo-cyclo-simon.<domaine>`, sur le
+domaine de l'`APP_HOST` de l'environnement `demo`. Le même nom, passé en entrée `demo`, fait
+retrouver la même démo à `deploy.yml`, `seed.yml`, `demo-configure.yml` et
+`demo-delete.yml` ; une seule opération à la fois par démo.
+
+Le workflow « Créer une démo » du projet les enchaîne :
+
+1. `deploy.yml` avec `demo` : déploie la version demandée, la dernière publiée sans elle ;
+2. `demo-configure.yml` : installe les extensions choisies, crée les deux administrateurs,
+   pose le logo du client ;
+3. `seed.yml` avec `demo`, si des données de démo sont demandées.
+
+Les deux administrateurs :
+
+- **le commercial**, qui peaufine la démo : le même identifiant et le même mot de passe sur
+  toutes les démos. Le mot de passe n'est écrit nulle part : seule son empreinte est dans le
+  secret `SALES_PASSWORD_HASH` (`make user@password-hash` du projet). Nom et adresse dans les
+  variables `SALES_FIRST_NAME`, `SALES_LAST_NAME`, `SALES_EMAIL` (`SALES_LOGIN` en option :
+  `prenom.nom` par défaut) ;
+- **le prospect** : un mot de passe à usage unique, généré sur le serveur et gardé dans le
+  `.env.local` de la démo ; SuiteCRM lui demande le sien à la première connexion. Pour le lui
+  transmettre, sur le serveur :
+
+  ```bash
+  sudo -u deploy bash /srv/suitecrm/demo-cyclo-simon/server.sh prospect
+  ```
+
+  Une fois qu'il a choisi le sien, la commande le dit et oublie le premier.
+
+Le logo est une adresse https (PNG, JPEG ou GIF, 2 Mo au plus) : le workflow le télécharge
+et le vérifie avant de toucher au serveur, SuiteCRM le vérifie de nouveau et le pose.
+
+`demo-delete.yml` supprime la démo, ses conteneurs, son dossier et ses données, après
+confirmation : l'entrée `confirm` doit redonner le nom de la démo (`demo-cyclo-simon`).
+Jamais la démo du projet lui-même, jamais une production. Pas de sauvegarde avant : les
+serveurs ne sauvegardent que les productions, et une démo se recrée.
+
+Sur le serveur, ces workflows passent par `deploy/server.sh` : `extensions`, `user`,
+`prospect`, `logo` et `remove`, décrites en tête du script.
+
