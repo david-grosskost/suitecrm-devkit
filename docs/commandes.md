@@ -5,6 +5,11 @@ celles que le projet ajoute dans son `.make/*.mk` (par exemple `db@seed` ou
 `extensions@install` dans suitecrm-core). Toutes suivent la forme `make <domaine>@<action>`
 et affichent les commandes Docker qu'elles lancent.
 
+Nommer une commande : un domaine générique (`app`, `db`, `user`…) plutôt qu'un domaine par
+commande, pour qu'elles restent regroupées ; un mot de chaque côté de `@`, ou des mots
+séparés par des tirets s'il en faut deux (`user@password-hash`, jamais `userPasswordHash`
+ni `user_password_hash`).
+
 Une commande qui n'a pas de sens pour le projet (par exemple `front@build` sans module
 Angular, `test@unit` sans `phpunit.xml.dist`) s'arrête sans erreur, avec un message.
 
