@@ -415,6 +415,27 @@ capture () {
   info "Base : $(du -h capture/db.sql.gz | cut -f1), fichiers : $(du -h capture/files.tar.gz | cut -f1)."
 }
 
+# The extensions the demo had installed, as its database says, installed again
+# from the production's image: a package writes outside public/legacy/custom/
+# too (extensions/<Name>/, the SuiteCRM 8 part: the theme, the screens), which
+# the capture does not hold. Installed over what the database records, as an
+# update: their data stays, and the version is that of the production's image.
+restore_extensions () {
+  local slugs slug
+  # « slug version installée… » in the list of packages.php, from the
+  # restored database.
+  slugs="$(docker exec -u www-data "$APP_SLUG-app" php "$IMAGE_SCRIPTS/packages.php" list \
+    | awk '$0 ~ /installée/ && $1 ~ /^[a-z0-9][a-z0-9-]*$/ {print $1}')"
+  if [ -z "$slugs" ]; then
+    info "Aucune extension installée dans la démo."
+    return 0
+  fi
+  for slug in $slugs; do
+    docker exec -u www-data "$APP_SLUG-app" php "$IMAGE_SCRIPTS/packages.php" one-install "$slug" \
+      || info "⚠ extension $slug : non réinstallée (absente de l'image de la prod ?), à reprendre dans Administration › Chargeur de module"
+  done
+}
+
 restore () {
   local promoted hash
   load_instance restore
@@ -449,6 +470,9 @@ restore () {
     [[ $hash =~ ^\$2[aby]\$ ]] || die "restore : empreinte du mot de passe administrateur non calculée"
     docker exec -e HASH="$hash" "$APP_SLUG-db" sh -c 'MYSQL_PWD="$MARIADB_PASSWORD" mariadb -u"$MARIADB_USER" "$MARIADB_DATABASE" -e "UPDATE users SET user_hash = '\''$HASH'\'', system_generated_password = '\''1'\'' WHERE id = '\''1'\''"'
   fi
+
+  # Before the caches go: SuiteCRM 8 then reads the extensions/ just written.
+  restore_extensions
 
   # Caches built on the fresh install: rebuilt from the restored code and data.
   docker exec "$APP_SLUG-app" sh -c 'rm -rf /var/www/html/cache/prod /var/www/html/public/legacy/cache/*'
