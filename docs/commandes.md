@@ -32,6 +32,13 @@ Les réglages d'une instance vivent dans deux fichiers : `.env` (versionné : id
 projet, `APP_SLUG`…) et `.env.local` (jamais versionné : environnement et mots de passe,
 générés par `app@install`).
 
+Les fichiers qui décrivent une instance SuiteCRM (`compose.yaml`, `compose.local.yaml`,
+`compose.demo.yaml`, `compose.prod.yaml`, `.env.local.example`) sont dans le dossier
+`instance/` du devkit, partagés par suitecrm-core et les projets clients : leurs mises à
+jour arrivent avec celles du devkit. Un projet qui a le sien à sa racine l'emporte (même
+nom) ; le déploiement suit la même règle. En local, l'adresse vaut `<APP_SLUG>.dev.localhost`
+sans `APP_HOST`.
+
 ## app : l'instance SuiteCRM
 
 | Commande | Rôle |
@@ -52,6 +59,12 @@ générés par `app@install`).
 | `db@dump` | écrit la base dans `.tools/dumps/<slug>-<date>[-<NAME>].sql.gz` (jamais versionné) |
 | `db@restore` | restaure un dump, **en local uniquement** : demande confirmation, fait d'abord un dump `before-restore`, puis vide le cache de SuiteCRM 8 |
 
+| `db@seed` | charge les données de démo de l'image (`SEEDERS="core/contacts"`, `COUNT=200`) ; jamais en prod |
+| `db@unseed` | retire les données de démo, et elles seules : ce qui a été saisi à la main reste |
+
+Les données de démo sont celles de l'image de suitecrm-core et de ses extensions
+(`database/README.md` du core).
+
 Exemple, avant un essai risqué :
 
 ```bash
@@ -59,6 +72,18 @@ make db@dump NAME=avant-essai
 # … essai …
 make db@restore FILE=.tools/dumps/suitecrm-core-20261125-180105-avant-essai.sql.gz
 ```
+
+## user, logo, extensions : l'instance comme dans l'administration
+
+Elles passent par les scripts de l'image de suitecrm-core, comme les workflows de démo
+sur un serveur.
+
+| Commande | Rôle |
+|---|---|
+| `user@create` | crée ou met à jour un administrateur (`USER_FIRST_NAME`, `USER_LAST_NAME`, `USER_EMAIL`, `USER_NAME` facultatif : `prenom.nom`) ; mot de passe tapé masqué, ou Entrée pour un mot de passe à usage unique |
+| `user@password-hash` | empreinte d'un mot de passe, pour le secret GitHub `SALES_PASSWORD_HASH` |
+| `logo@set` | pose le logo de l'instance (`FILE=…`, PNG, JPEG ou GIF ; sous Git Bash, `F:` s'écrit `/f/`) |
+| `extensions@list` / `@install` / `@uninstall` | extensions de l'instance (`SLUGS="pwa login-background"`), comme le Chargeur de module |
 
 ## composer : les dépendances PHP
 

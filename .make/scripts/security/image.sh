@@ -17,7 +17,7 @@ set -euo pipefail
 # Image of the app service, read in the resolved compose configuration
 # (config --images lists every service, in no useful order).
 compose_app_image () {
-  docker compose --env-file "$ENV_FILE" -f compose.yaml config 2>/dev/null | awk '
+  docker compose --project-directory . --env-file "$ENV_FILE" -f "$(instance_file compose.yaml)" config 2>/dev/null | awk '
     /^  app:$/ { app = 1; next }
     app && /^  [^ ]/ { exit }
     app && /^    image: / { print $2; exit }'

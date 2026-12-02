@@ -25,3 +25,19 @@ updates:
     commit-message:
       prefix: ci
       include: scope
+
+  # Images of a SuiteCRM instance (instance/compose*.yaml: Mailpit), shared by
+  # suitecrm-core and the client projects. MariaDB is moved by hand, from one
+  # LTS series to the next, after a backup: its data files only go forward.
+  - package-ecosystem: docker-compose
+    directory: /instance
+    schedule:
+      interval: weekly
+    ignore:
+      - dependency-name: mariadb
+    groups:
+      minor-and-patch:
+        update-types: [minor, patch]
+    commit-message:
+      prefix: fix
+      include: scope
