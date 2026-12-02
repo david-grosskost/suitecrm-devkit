@@ -14,14 +14,20 @@ if [ ! -f "$LOCAL_ENV_FILE" ]; then
     die "app@install : APP_HOST obligatoire hors local (make app@install APP_ENV=$APP_ENV APP_HOST=…)"
   fi
 
-  run cp .env.local.example "$LOCAL_ENV_FILE"
+  example="$(instance_file .env.local.example)"
+  [ -n "$example" ] || die "app@install : .env.local.example introuvable (projet ou devkit)"
+  # In local, the address follows the project: <slug>.dev.localhost.
+  if [ "$APP_ENV" = local ] && [ -z "${APP_HOST:-}" ]; then
+    export APP_HOST="${APP_SLUG:?APP_SLUG manquant dans .env}.dev.localhost"
+  fi
+  run cp "$example" "$LOCAL_ENV_FILE"
 
   # Every setting of .env.local.example given as a parameter is written to .env.local:
   #   make app@install APP_ENV=prod APP_HOST=crm.example.com
   while IFS='=' read -r key _; do
     [[ $key =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]] && [ -n "${!key:-}" ] || continue
     set_env_value "$LOCAL_ENV_FILE" "$key" "${!key}"
-  done < .env.local.example
+  done < "$example"
 
   # Passwords not given as parameters are generated: every key whose value
   # is change-me in .env.local.example.
@@ -29,7 +35,7 @@ if [ ! -f "$LOCAL_ENV_FILE" ]; then
     if [[ $key =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]] && grep -q "^$key=change-me\$" "$LOCAL_ENV_FILE"; then
       set_env_value "$LOCAL_ENV_FILE" "$key" "$(secret)"
     fi
-  done < .env.local.example
+  done < "$example"
 
   info "$LOCAL_ENV_FILE créé avec APP_ENV=$APP_ENV : les prochaines commandes l'utiliseront."
   read_env_file "$LOCAL_ENV_FILE"

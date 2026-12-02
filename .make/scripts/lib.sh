@@ -115,14 +115,31 @@ set_env_value () {
   mv "$1.tmp" "$1"
 }
 
-# Runs docker compose with both env files, the base file and the APP_ENV overlay if any.
+# A file describing a SuiteCRM instance (compose.yaml, compose.<env>.yaml,
+# .env.local.example): the project's own if it has one, at its root, else the
+# devkit's (instance/), shared by suitecrm-core and the client projects.
+# Prints nothing when neither exists.
+#
+# @param string $1 File name, e.g. compose.yaml
+instance_file () {
+  if [ -f "$1" ]; then
+    echo "$1"
+  elif [ -f "$(devkit_dir)/instance/$1" ]; then
+    echo "$(devkit_dir)/instance/$1"
+  fi
+}
+
+# Runs docker compose with both env files, the base file and the APP_ENV
+# overlay if any (instance_file). Relative paths of the compose files (build
+# context, data) are those of the project, wherever the files are.
 #
 # @param string $@ docker compose arguments
 compose () {
-  local args=(--env-file "$ENV_FILE")
+  local args=(--project-directory . --env-file "$ENV_FILE") overlay
   if [ -f "$LOCAL_ENV_FILE" ]; then args+=(--env-file "$LOCAL_ENV_FILE"); fi
-  args+=(-f compose.yaml)
-  if [ -f "compose.$APP_ENV.yaml" ]; then args+=(-f "compose.$APP_ENV.yaml"); fi
+  args+=(-f "$(instance_file compose.yaml)")
+  overlay="$(instance_file "compose.$APP_ENV.yaml")"
+  if [ -n "$overlay" ]; then args+=(-f "$overlay"); fi
   run docker compose "${args[@]}" "$@"
 }
 

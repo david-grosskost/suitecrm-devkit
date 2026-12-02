@@ -1,0 +1,91 @@
+# A SuiteCRM instance (suitecrm-core, or a client project built on its image):
+# app served through the reverse proxy, schedulers, private MariaDB.
+# Shared by every project through the devkit (instance/): a project may keep
+# its own compose.yaml at its root, which then wins (lib.sh, instance_file).
+# Each container has a memory limit: an instance that runs away is held to it
+# (its process is stopped, then restarted), the rest of the server keeps
+# running. Defaults sized on demo-core (at rest: app 250 MB, db 300 MB, cron
+# 70 MB), with room for a heavy request (PHP memory_limit: 512M); set per
+# instance in .env.local (APP_MEMORY_LIMIT, CRON_MEMORY_LIMIT, DB_MEMORY_LIMIT).
+# @usage make app@start
+name: ${APP_SLUG}
+
+# Shared by app and cron: same image, same application volume.
+x-suitecrm: &suitecrm
+  build:
+    context: .
+    dockerfile: .docker/Dockerfile
+    target: base
+  # Built from the project's own Dockerfile (suitecrm-core: the image itself;
+  # a client project: FROM the image of suitecrm-core, with its extensions).
+  image: ${APP_SLUG}:dev
+  restart: unless-stopped
+  volumes:
+    - app:/var/www/html
+
+services:
+  app:
+    <<: *suitecrm
+    container_name: ${APP_SLUG}-app
+    mem_limit: ${APP_MEMORY_LIMIT:-1g}
+    depends_on:
+      db:
+        condition: service_healthy
+    healthcheck:
+      # Healthy once the entrypoint has synced the code and, in local and demo,
+      # pointed every email to Mailpit (scripts/mail.php).
+      test: ["CMD", "test", "-f", "/run/suitecrm-ready"]
+      interval: 5s
+      timeout: 3s
+      retries: 60
+    networks:
+      - proxy
+      - default
+    labels:
+      - traefik.enable=true
+      - traefik.http.routers.${APP_SLUG}.rule=Host(`${APP_HOST}`)
+      - traefik.http.routers.${APP_SLUG}.entrypoints=websecure
+
+  cron:
+    <<: *suitecrm
+    container_name: ${APP_SLUG}-cron
+    mem_limit: ${CRON_MEMORY_LIMIT:-768m}
+    # Not the app entrypoint: the code sync is the app's job, not the cron's.
+    entrypoint: ["suitecrm-cron"]
+    command: []
+    user: www-data
+    depends_on:
+      app:
+        condition: service_healthy
+    networks:
+      - default
+
+  db:
+    # An LTS series (11.8: supported until June 2028), never a rolling one
+    # (12.x, 13.x: a few months of fixes). Its data files only go forward:
+    # changing series is done by hand, with a backup (see .github/dependabot.yml).
+    image: mariadb:11.8
+    container_name: ${APP_SLUG}-db
+    mem_limit: ${DB_MEMORY_LIMIT:-768m}
+    restart: unless-stopped
+    environment:
+      MARIADB_DATABASE: ${DB_NAME}
+      MARIADB_USER: ${DB_USER}
+      MARIADB_PASSWORD: ${DB_PASSWORD}
+      MARIADB_ROOT_PASSWORD: ${DB_ROOT_PASSWORD}
+    volumes:
+      - db:/var/lib/mysql
+    healthcheck:
+      test: ["CMD", "healthcheck.sh", "--connect", "--innodb_initialized"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+volumes:
+  app:
+  db:
+
+networks:
+  proxy:
+    name: proxy
+    external: true

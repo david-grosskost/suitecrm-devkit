@@ -15,8 +15,9 @@
 # The same name in seed.yml, demo-configure.yml and demo-delete.yml finds the
 # same demo. Outputs: app_slug, app_host, version.
 #
-# Runs over SSH, as the deploy user: copies the compose files, .env and
-# .env.local.example of the release, with deploy/server.sh of the devkit, into
+# Runs over SSH, as the deploy user: copies the compose files and
+# .env.local.example of the release (the project's own, else those of its
+# devkit, instance/), .env, with deploy/server.sh of the devkit, into
 # /srv/suitecrm/<APP_SLUG>, then runs server.sh there. The passwords are
 # generated on the server at the first deployment and never leave it.
 #
@@ -193,8 +194,16 @@ jobs:
           devkit=vendor/david-grosskost/suitecrm-devkit
           # shellcheck disable=SC2029 # expanded here on purpose: checked values
           ssh "$TARGET" "mkdir -p '$REMOTE_DIR'"
-          scp -q compose.yaml "compose.$APP_ENV.yaml" .env .env.local.example \
-            "$devkit/deploy/server.sh" "$TARGET:$REMOTE_DIR/"
+          # The files of an instance: the project's own if it has them, else
+          # those of its devkit (instance/), the same names on the server.
+          files=()
+          for file in compose.yaml "compose.$APP_ENV.yaml" .env.local.example; do
+            if [ -f "$file" ]; then files+=("$file")
+            elif [ -f "$devkit/instance/$file" ]; then files+=("$devkit/instance/$file")
+            else echo "::error::$file introuvable, ni dans le projet ni dans le devkit"; exit 1
+            fi
+          done
+          scp -q "${files[@]}" .env "$devkit/deploy/server.sh" "$TARGET:$REMOTE_DIR/"
 
       - name: Deploy ${{ env.APP_VERSION }} to https://${{ env.APP_HOST }}
         id: deploy
