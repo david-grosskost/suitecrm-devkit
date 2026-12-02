@@ -1,0 +1,180 @@
+# Passage of a demo to production: what the prospect saw and typed in his demo
+# becomes the client's production. Called by the client project's « Passer en
+# prod » workflow, once its production is deployed (deploy.yml, environment
+# production):
+#   jobs:
+#     deploy:
+#       uses: david-grosskost/suitecrm-devkit/.github/workflows/deploy.yml@vX.Y.Z
+#       with: {environment: production}
+#       secrets: inherit
+#     promote:
+#       needs: deploy
+#       uses: david-grosskost/suitecrm-devkit/.github/workflows/promote.yml@vX.Y.Z
+#       with:
+#         demo: Cyclo Simon        # the demo, as named at its creation
+#         confirm: cyclo-simon     # the production's APP_SLUG, typed again
+#       secrets: inherit
+#
+# 1. On the demo's server (DEMO_DEPLOY_HOST): server.sh capture writes its
+#    database and its files (custom/, upload/, config_override.php), never
+#    its secrets.
+# 2. The capture travels through this runner (deleted at the end) to the
+#    production's server (DEPLOY_HOST of the environment production).
+# 3. The production's server is backed up, then server.sh restore puts the
+#    capture in place of the fresh production: quick repair, demo data removed,
+#    administrator's password set back to the production's own. Once only:
+#    refused on a production already promoted.
+# 4. The smoke test checks the production from outside.
+#
+# Settings: those of deploy.yml for the environment production, plus the
+# repository variable DEMO_DEPLOY_HOST (the demo's server). DEPLOY_SSH_KEY must
+# open both servers, and DEPLOY_KNOWN_HOSTS hold both.
+name: Promote a demo to production
+
+on:
+  workflow_call:
+    inputs:
+      demo:
+        description: Name of the client of the demo (as at its creation)
+        type: string
+        required: true
+      confirm:
+        description: The production's APP_SLUG, typed again
+        type: string
+        required: true
+    secrets:
+      DEPLOY_SSH_KEY:
+        required: true
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  promote:
+    runs-on: ubuntu-latest
+    environment:
+      name: production
+      url: https://${{ vars.APP_HOST }}
+    # Never during a deployment of the production: they share the group.
+    concurrency:
+      group: deploy-${{ github.repository }}-production
+      cancel-in-progress: false
+    permissions:
+      contents: read
+    env:
+      APP_ENV: prod
+      DEMO: ${{ inputs.demo }}
+      CONFIRM: ${{ inputs.confirm }}
+      APP_SLUG: ${{ vars.APP_SLUG }}
+      APP_HOST: ${{ vars.APP_HOST }}
+      DEPLOY_HOST: ${{ vars.DEPLOY_HOST }}
+      DEPLOY_USER: ${{ vars.DEPLOY_USER }}
+      DEMO_DEPLOY_HOST: ${{ vars.DEMO_DEPLOY_HOST }}
+    steps:
+      - name: Check the settings
+        run: |
+          failed=0
+          error () { echo "::error::$*"; failed=1; }
+          for key in APP_SLUG APP_HOST DEPLOY_HOST DEPLOY_USER DEMO_DEPLOY_HOST; do
+            [ -n "${!key}" ] || error "variable $key manquante (environnement production ou dépôt)"
+          done
+          [[ $APP_SLUG =~ ^[a-z0-9][a-z0-9-]*$ ]] || error "APP_SLUG invalide : $APP_SLUG"
+          [ "$CONFIRM" = "$APP_SLUG" ] \
+            || error "confirmation : taper le nom de la prod, $APP_SLUG (reçu « $CONFIRM »)"
+
+          # The demo's name gives its instance: same rule as deploy.yml.
+          name="$(printf '%s' "$DEMO" | LC_ALL=C.UTF-8 iconv -f UTF-8 -t ASCII//TRANSLIT \
+            | tr '[:upper:]' '[:lower:]' | sed -E 's/[^a-z0-9]+/-/g; s/^-+//; s/-+$//')"
+          name="${name#demo-}"
+          demo_slug="demo-$name"
+          { [ -n "$name" ] && [ "${#demo_slug}" -le 40 ]; } || error "nom de démo invalide : « $DEMO »"
+          [ "$failed" = 0 ] || exit 1
+
+          {
+            echo "DEMO_SLUG=$demo_slug"
+            echo "DEMO_TARGET=$DEPLOY_USER@$DEMO_DEPLOY_HOST"
+            echo "DEMO_DIR=/srv/suitecrm/$demo_slug"
+            echo "TARGET=$DEPLOY_USER@$DEPLOY_HOST"
+            echo "REMOTE_DIR=/srv/suitecrm/$APP_SLUG"
+          } >> "$GITHUB_ENV"
+          echo "De $demo_slug ($DEMO_DEPLOY_HOST) vers $APP_SLUG ($DEPLOY_HOST)"
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      # The devkit version of the project (composer.lock), for deploy/server.sh.
+      - name: Install the devkit
+        run: make
+
+      - name: Configure SSH
+        env:
+          DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          DEPLOY_KNOWN_HOSTS: ${{ vars.DEPLOY_KNOWN_HOSTS }}
+        run: |
+          [ -n "$DEPLOY_KNOWN_HOSTS" ] || { echo "::error::variable DEPLOY_KNOWN_HOSTS manquante"; exit 1; }
+          install -m 700 -d ~/.ssh
+          printf '%s\n' "$DEPLOY_KNOWN_HOSTS" > ~/.ssh/known_hosts
+          ( umask 077 && printf '%s\n' "$DEPLOY_SSH_KEY" > ~/.ssh/id_ed25519 )
+
+      # The devkit's server.sh, beside the demo's own (which may be older):
+      # removed with the capture.
+      - name: Capture ${{ env.DEMO_SLUG }}
+        run: |
+          devkit=vendor/david-grosskost/suitecrm-devkit
+          scp -q "$devkit/deploy/server.sh" "$DEMO_TARGET:$DEMO_DIR/server-promote.sh"
+          # shellcheck disable=SC2029 # expanded here on purpose: checked values
+          ssh "$DEMO_TARGET" "bash '$DEMO_DIR/server-promote.sh' capture"
+          ( umask 077 && mkdir -p "$RUNNER_TEMP/capture" )
+          scp -q "$DEMO_TARGET:$DEMO_DIR/capture/db.sql.gz" "$DEMO_TARGET:$DEMO_DIR/capture/files.tar.gz" "$RUNNER_TEMP/capture/"
+          # shellcheck disable=SC2029 # expanded here on purpose: checked values
+          ssh "$DEMO_TARGET" "rm -rf '$DEMO_DIR/capture' '$DEMO_DIR/server-promote.sh'"
+
+      - name: Back up the production's server
+        run: |
+          # shellcheck disable=SC2016 # expanded on the server, on purpose
+          ssh "$TARGET" 'if [ -f /srv/server/Makefile ]; then
+              make -C /srv/server backup@run BACKUP_TAG=pre-promote BACKUP_MAINTENANCE=0
+            else
+              echo "::warning::pas de /srv/server sur le serveur : passage en prod sans sauvegarde préalable"
+            fi'
+
+      - name: Restore into ${{ env.APP_SLUG }}
+        run: |
+          # shellcheck disable=SC2029 # expanded here on purpose: checked values
+          ssh "$TARGET" "rm -rf '$REMOTE_DIR/capture' && mkdir -m 700 '$REMOTE_DIR/capture'"
+          scp -q "$RUNNER_TEMP/capture/db.sql.gz" "$RUNNER_TEMP/capture/files.tar.gz" "$TARGET:$REMOTE_DIR/capture/"
+          # shellcheck disable=SC2029 # expanded here on purpose: checked values
+          ssh "$TARGET" "bash '$REMOTE_DIR/server.sh' restore"
+
+      - name: Smoke test
+        run: make test@smoke
+
+      - name: Summary
+        if: always()
+        run: |
+          if [ "${{ job.status }}" = success ]; then
+            {
+              echo "✅ $DEMO_SLUG est passée en prod : https://$APP_HOST"
+              echo ""
+              echo "- Gardé : ce que le prospect a saisi, les comptes du commercial et du prospect, le logo, les extensions installées."
+              echo "- Retiré : les données de démo."
+              echo "- Administrateur \`admin\` : le mot de passe de la prod (\`.env.local\` du serveur), à usage unique."
+              echo "- **À faire** : régler le serveur d'envoi des e-mails du client (Administration › Paramètres des e-mails) : celui de la démo (Mailpit) n'existe pas en prod."
+              echo "- La démo \`$DEMO_SLUG\` est intacte : la supprimer quand le client est content (Supprimer une démo)."
+            } >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "❌ Passage en prod non terminé : voir les étapes. La prod a été sauvegardée avant la restauration (étiquette pre-promote)." >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      # Whatever happened: no copy of the client's data left behind, but in the
+      # demo (intact) and the production.
+      - name: Remove the captures and the SSH key
+        if: always()
+        run: |
+          if [ -n "${DEMO_TARGET:-}" ] && [ -f ~/.ssh/id_ed25519 ]; then
+            # shellcheck disable=SC2029 # expanded here on purpose: checked values
+            ssh "$DEMO_TARGET" "rm -rf '$DEMO_DIR/capture' '$DEMO_DIR/server-promote.sh'" || true
+            # shellcheck disable=SC2029 # expanded here on purpose: checked values
+            ssh "$TARGET" "rm -rf '$REMOTE_DIR/capture'" || true
+          fi
+          rm -rf "$RUNNER_TEMP/capture" ~/.ssh/id_ed25519
