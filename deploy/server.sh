@@ -38,6 +38,19 @@
 # remove:   deletes the demo, data included, given its name again as a
 #           confirmation. A demo only.
 #
+# The passage of a demo to production (promote.yml):
+#
+# capture:  on the demo's server, writes what makes the demo what it is into
+#           capture/: db.sql.gz (its database) and files.tar.gz (custom/,
+#           upload/, config_override.php). Never its secrets (config.php,
+#           .env.local): the production keeps its own. A demo only.
+# restore:  on the production's server, puts a capture copied into capture/
+#           in place of the freshly installed production: database and files,
+#           then quick repair, demo data removed (unseed), administrator's
+#           password set back to the production's own (single-use). Once only:
+#           the production is marked (PROMOTED_AT in .env.local), and refused
+#           afterwards, so that a second run never wipes what the client typed.
+#
 # @usage APP_ENV=demo APP_SLUG=demo-core APP_HOST=demo-core.example.com \
 #          APP_VERSION=0.2.0 bash server.sh deploy
 # @usage bash server.sh rollback [0.2.0]
@@ -48,6 +61,8 @@
 # @usage bash server.sh prospect
 # @usage bash server.sh logo logo.png
 # @usage bash server.sh remove demo-cyclo-simon
+# @usage bash server.sh capture
+# @usage bash server.sh restore
 set -euo pipefail
 cd "$(dirname "$0")"
 
@@ -385,6 +400,73 @@ remove () {
   info "Démo $APP_SLUG supprimée."
 }
 
+capture () {
+  load_instance capture
+  require_demo capture
+  rm -rf capture
+  ( umask 077 && mkdir capture )
+  info "Capture de $APP_SLUG ($APP_HOST)"
+  # Credentials read inside the database container: nothing is printed.
+  docker exec "$APP_SLUG-db" sh -c 'MYSQL_PWD="$MARIADB_PASSWORD" mariadb-dump --single-transaction --quick --routines --triggers --no-tablespaces -u"$MARIADB_USER" "$MARIADB_DATABASE"' \
+    | gzip > capture/db.sql.gz
+  # config_override.php: only once something was changed in the admin screens.
+  docker exec "$APP_SLUG-app" sh -c 'cd /var/www/html/public/legacy && tar -czf - custom upload $([ -f config_override.php ] && echo config_override.php)' \
+    > capture/files.tar.gz
+  info "Base : $(du -h capture/db.sql.gz | cut -f1), fichiers : $(du -h capture/files.tar.gz | cut -f1)."
+}
+
+restore () {
+  local promoted hash
+  load_instance restore
+  [ "${APP_ENV:-}" = prod ] || die "restore : réservé à une prod (APP_ENV=${APP_ENV:-vide})"
+  promoted="$(env_value "$LOCAL_ENV_FILE" PROMOTED_AT)"
+  [ -z "$promoted" ] \
+    || die "restore : $APP_SLUG est déjà passée en prod le $promoted : refusé, pour ne jamais écraser les saisies du client"
+  [ -f capture/db.sql.gz ] && [ -f capture/files.tar.gz ] \
+    || die "restore : capture/db.sql.gz et capture/files.tar.gz attendus à côté de server.sh"
+  if ! gzip -t capture/db.sql.gz || ! gzip -t capture/files.tar.gz; then
+    die "restore : capture abîmée (archive illisible)"
+  fi
+  require_image_script restore repair.php
+
+  info "Restauration de la capture dans $APP_SLUG ($APP_HOST)"
+  # The schedulers would write meanwhile: stopped first.
+  compose stop cron
+
+  # The database, in place of the fresh one (root, read inside the container).
+  docker exec "$APP_SLUG-db" sh -c 'MYSQL_PWD="$MARIADB_ROOT_PASSWORD" mariadb -uroot -e "DROP DATABASE \`$MARIADB_DATABASE\`; CREATE DATABASE \`$MARIADB_DATABASE\` CHARACTER SET utf8mb4 COLLATE utf8mb4_general_ci;"'
+  gunzip -c capture/db.sql.gz \
+    | docker exec -i "$APP_SLUG-db" sh -c 'MYSQL_PWD="$MARIADB_PASSWORD" mariadb -u"$MARIADB_USER" "$MARIADB_DATABASE"'
+
+  # The files: those of the demo replace those of the fresh install.
+  docker exec "$APP_SLUG-app" sh -c 'cd /var/www/html/public/legacy && rm -rf custom upload config_override.php'
+  docker exec -i -u www-data "$APP_SLUG-app" tar -C /var/www/html/public/legacy -xzf - < capture/files.tar.gz
+
+  # The administrator of the demo's database gets the production's password
+  # back, single-use as after a fresh install (forget_admin_password).
+  if [ "$(env_value "$LOCAL_ENV_FILE" ADMIN_PASSWORD)" != "$ADMIN_PASSWORD_REPLACED" ]; then
+    hash="$(docker exec -e ADMIN_PASSWORD "$APP_SLUG-app" php -r 'echo password_hash(strtolower(md5((string) getenv("ADMIN_PASSWORD"))), PASSWORD_DEFAULT);')"
+    [[ $hash =~ ^\$2[aby]\$ ]] || die "restore : empreinte du mot de passe administrateur non calculée"
+    docker exec -e HASH="$hash" "$APP_SLUG-db" sh -c 'MYSQL_PWD="$MARIADB_PASSWORD" mariadb -u"$MARIADB_USER" "$MARIADB_DATABASE" -e "UPDATE users SET user_hash = '\''$HASH'\'', system_generated_password = '\''1'\'' WHERE id = '\''1'\''"'
+  fi
+
+  # Caches built on the fresh install: rebuilt from the restored code and data.
+  docker exec "$APP_SLUG-app" sh -c 'rm -rf /var/www/html/cache/prod /var/www/html/public/legacy/cache/*'
+  compose restart app
+  compose up -d --wait --wait-timeout 300 app
+  docker exec -u www-data "$APP_SLUG-app" php "$IMAGE_SCRIPTS/repair.php"
+  if docker exec "$APP_SLUG-app" test -f "$IMAGE_SCRIPTS/database/seeders/unseed.php"; then
+    docker exec -u www-data "$APP_SLUG-app" php "$IMAGE_SCRIPTS/database/seeders/unseed.php"
+  else
+    info "unseed.php absent de l'image $APP_VERSION : données de démo gardées."
+  fi
+  compose start cron
+
+  set_env_value "$LOCAL_ENV_FILE" PROMOTED_AT "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+  rm -rf capture
+  info "Démo restaurée dans $APP_SLUG : https://$APP_HOST"
+}
+
 case "${1:-}" in
   deploy) deploy ;;
   rollback) rollback "${2:-}" ;;
@@ -394,5 +476,7 @@ case "${1:-}" in
   prospect) prospect ;;
   logo) logo "${2:-}" ;;
   remove) remove "${2:-}" ;;
-  *) die "usage : server.sh deploy|rollback [version]|seed [seeder …]|extensions <slug …>|user|prospect|logo <fichier>|remove <démo>" ;;
+  capture) capture ;;
+  restore) restore ;;
+  *) die "usage : server.sh deploy|rollback [version]|seed [seeder …]|extensions <slug …>|user|prospect|logo <fichier>|remove <démo>|capture|restore" ;;
 esac

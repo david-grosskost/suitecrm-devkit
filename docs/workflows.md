@@ -21,6 +21,7 @@ en tête du fichier du workflow.
 | `seed.yml` | à la demande | charge les données de démo dans une démo déployée ; refusé en production |
 | `demo-configure.yml` | à la demande, après `deploy.yml` | prépare une démo pour un client : extensions, administrateurs (commercial et prospect), logo |
 | `demo-delete.yml` | à la demande | supprime une démo pour un client, données comprises, après confirmation par son nom |
+| `promote.yml` | à la demande, après `deploy.yml` en production | passe une démo en prod : sa base et ses fichiers remplacent la prod neuve du client, données de démo retirées |
 | `zap.yml` | planifié (hebdomadaire) | scan passif OWASP ZAP d'une instance en ligne ; échoue sur une alerte à haut risque |
 
 ## Contrôles obligatoires
@@ -117,4 +118,32 @@ serveurs ne sauvegardent que les productions, et une démo se recrée.
 
 Sur le serveur, ces workflows passent par `deploy/server.sh` : `extensions`, `user`,
 `prospect`, `logo` et `remove`, décrites en tête du script.
+
+## Passage d'une démo en prod
+
+Quand le prospect signe, sa démo devient la prod de son dépôt client
+(`suitecrm-client-<client>`, créé depuis suitecrm-client-template). Le workflow « Passer en
+prod » du dépôt client enchaîne `deploy.yml` (environnement `production` : une prod neuve,
+avec ses propres mots de passe) puis `promote.yml` :
+
+1. **capture** de la démo sur son serveur (`server.sh capture`) : la base et les fichiers
+   (`custom/`, `upload/`, `config_override.php`), jamais ses secrets ;
+2. **transport** par la machine de GitHub, effacée à la fin, vers le serveur de la prod ;
+3. **sauvegarde** du serveur de la prod (étiquette `pre-promote`), puis **restauration**
+   (`server.sh restore`) : base et fichiers remplacent ceux de la prod neuve, réparation
+   rapide, données de démo retirées (`unseed.php`), mot de passe de `admin` remis à celui
+   de la prod (à usage unique) ;
+4. **test de fumée** de la prod.
+
+Ce que le prospect a saisi reste, comme les comptes du commercial et du prospect, le logo et
+les extensions installées. **Une seule fois** : la prod est marquée (`PROMOTED_AT` dans son
+`.env.local`) et une seconde restauration est refusée, pour ne jamais écraser les saisies
+du client. La démo reste intacte : on la supprime quand le client est content.
+
+Après le passage : régler le serveur d'envoi des e-mails du client (Administration ›
+Paramètres des e-mails) ; celui de la démo (Mailpit) n'existe pas en prod.
+
+Réglages du dépôt client, en plus de ceux de `deploy.yml` pour l'environnement
+`production` : la variable de dépôt `DEMO_DEPLOY_HOST` (le serveur de la démo). Sa clé
+`DEPLOY_SSH_KEY` ouvre les deux serveurs, et `DEPLOY_KNOWN_HOSTS` les connaît tous les deux.
 
