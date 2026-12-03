@@ -297,7 +297,9 @@ jobs:
           else
             echo "❌ $APP_VERSION non déployée sur https://$APP_HOST : voir les étapes" >> "$GITHUB_STEP_SUMMARY"
           fi
-          if [ -n "${BACKUP_SNAPSHOT:-}" ]; then
+          # A demo or a staging is not backed up (BACKUP_ENVIRONMENTS of the
+          # server: prod by default): no way back to offer for it.
+          if [ -n "${BACKUP_SNAPSHOT:-}" ] && [ "$APP_ENV" = prod ]; then
             {
               echo ""
               echo "Sauvegarde d'avant déploiement : \`$BACKUP_SNAPSHOT\`. Pour y revenir, sur le serveur :"
