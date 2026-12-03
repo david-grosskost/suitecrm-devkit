@@ -51,6 +51,20 @@ sans `APP_HOST`.
 | `app@update` | récupère les images à jour, reconstruit l'image et recrée les conteneurs |
 | `app@repair` | réparation rapide de SuiteCRM (comme Administration → Réparer → Réparation rapide et reconstruction), puis vidage du cache de SuiteCRM 8 |
 | `app@config` | configuration Compose finale ; **affiche les mots de passe en clair** |
+| `app@uninstall` | supprime l'instance locale : conteneurs, base, fichiers, dumps de l'instance, `.env.local` (demande confirmation ; le code reste) ; en local uniquement |
+
+### La prod d'un client en local (support)
+
+```bash
+make app@install DATA=prod
+```
+
+Installe l'instance comme d'habitude, puis y met une copie de la prod du client, avec ses
+vraies données : pour reproduire un problème sur son poste, sans accès au serveur ni
+attente de personne (détail : [workflows](workflows.md#support-dun-client)). Une fois pour
+toutes avant : `make git@gh`, puis `.tools/bin/gh auth login`. Comptes et mots de passe :
+ceux de la prod (`make user@create` donne un administrateur à soi) ; les e-mails restent
+dans le Mailpit local. Dès que le problème est compris : `make app@uninstall`.
 
 ## db : la base de l'instance
 

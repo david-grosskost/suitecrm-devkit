@@ -7,9 +7,12 @@ APP_ENV ?=
 
 # Service followed by app@logs: make app@logs SERVICE=db
 SERVICE ?= app
-export APP_ENV SERVICE
+# make app@install DATA=prod: the local instance with a copy of the client's
+# production (« Copie pour le support » workflow of the project).
+DATA ?=
+export APP_ENV SERVICE DATA
 
-.PHONY: app@check app@install app@start app@stop app@restart app@status app@logs app@update app@repair app@config
+.PHONY: app@check app@install app@start app@stop app@restart app@status app@logs app@update app@repair app@config app@uninstall
 
 app@check:
 	@$(APP_SCRIPTS)/app/check.sh
@@ -40,3 +43,6 @@ app@repair:
 
 app@config:
 	@$(APP_SCRIPTS)/app/config.sh
+
+app@uninstall:
+	@$(APP_SCRIPTS)/app/uninstall.sh

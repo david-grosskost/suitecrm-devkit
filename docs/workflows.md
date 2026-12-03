@@ -22,6 +22,7 @@ en tête du fichier du workflow.
 | `demo-configure.yml` | à la demande, après `deploy.yml` | prépare une démo pour un client : extensions, administrateurs (commercial et prospect), logo |
 | `demo-delete.yml` | à la demande | supprime une démo pour un client, ou le staging d'un client, données comprises, après confirmation par son nom |
 | `staging-refresh.yml` | à la demande, après `deploy.yml` en staging | recopie la prod d'un client dans son staging (approbation de la prod), la prod n'est que lue |
+| `support-copy.yml` | `make app@install DATA=prod` | copie de la prod d'un client, chiffrée pour un seul ordinateur, gardée un jour (environnement `support`, sans approbation) |
 | `extensions.yml` | à la demande | installe des extensions du catalogue de l'image dans le staging ou la prod (approbation de la prod) |
 | `promote.yml` | à la demande, après `deploy.yml` en production | passe une démo en prod : sa base et ses fichiers remplacent la prod neuve du client, données de démo retirées |
 | `zap.yml` | planifié (hebdomadaire) | scan passif OWASP ZAP d'une instance en ligne ; échoue sur une alerte à haut risque |
@@ -205,3 +206,38 @@ adresses comprises.
 3. **Deploy** en `production` avec la même version, puis **Installer des extensions**
    (`extensions.yml`, environnement `production`, approbation) avec le même lot.
 
+## Support d'un client
+
+Pour reproduire un problème d'un client **sur son poste**, avec ses vraies données, **sans
+accès au serveur ni attente de personne**, dans le dépôt du client :
+
+```bash
+make app@install DATA=prod
+```
+
+1. L'instance locale s'installe comme d'habitude.
+2. La commande lance le workflow « Copie pour le support » du projet
+   (`support-copy.yml`) avec la clé publique de l'ordinateur, créée au premier usage
+   ([age](https://age-encryption.org), `.tools/support/age-key.txt`, jamais envoyée) :
+   la prod est capturée (`server.sh capture`, lue seulement), chiffrée pour cet ordinateur
+   seul et gardée **un jour** comme artefact du run. La copie en clair ne quitte jamais la
+   machine de GitHub, qui l'efface.
+3. Dès que la copie est prête (quelques minutes), elle est téléchargée et mise à la place
+   de la base et des fichiers de l'instance locale ; les extensions sont réinstallées
+   depuis l'image locale.
+4. On corrige, on essaie ; la correction suit le chemin habituel : pull request, version,
+   **Staging** (recette sur la copie de la prod), puis la prod.
+5. Dès que le problème est compris : `make app@uninstall` supprime l'instance locale et
+   tout ce qui reste de la copie.
+
+**Qui peut prendre une copie** : toute personne qui peut lancer les workflows du dépôt du
+client ; pas d'approbation, pour ne faire attendre personne. Chaque copie reste dans
+l'historique d'Actions (qui, quand). Le déploiement en prod et la copie vers le staging
+gardent leur approbation.
+
+**Réglages, une fois par client** : l'environnement GitHub `support`, avec les mêmes
+variables que `production` (`APP_SLUG`, `APP_HOST`, `DEPLOY_HOST`), **sans relecteur**, et
+limité à la branche `main` (*Deployment branches and tags › Selected branches › main* : le
+workflow d'une branche modifiée ne peut pas s'en servir) ;
+`DEPLOY_USER`, `DEPLOY_KNOWN_HOSTS` et `DEPLOY_SSH_KEY` comme pour le déploiement. Sur le
+poste, une fois : `make git@gh`, puis `.tools/bin/gh auth login`.

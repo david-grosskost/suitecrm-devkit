@@ -2,11 +2,19 @@
 # Installs SuiteCRM from scratch. Safe to re-run: done steps are skipped.
 # Settings and generated passwords are saved to .env.local, so later commands reuse them.
 #
-# @usage make app@install [APP_ENV=local|demo|prod] [APP_HOST=crm.example.com]
+# With DATA=prod (local only), then takes a copy of the client's production
+# (scripts/support/copy.sh): its real data, to reproduce a problem.
+#
+# @usage make app@install [APP_ENV=local|demo|prod] [APP_HOST=crm.example.com] [DATA=prod]
 set -euo pipefail
 . "$(dirname "$0")/../lib.sh"
 
 load_env app@install
+case "${DATA:-}" in
+  '') ;;
+  prod) require_app_env "app@install DATA=prod" local ;;
+  *) die "app@install : DATA=$DATA inconnu (seule valeur : DATA=prod)" ;;
+esac
 "$SCRIPTS/app/check.sh"
 
 if [ ! -f "$LOCAL_ENV_FILE" ]; then
@@ -57,3 +65,7 @@ run docker exec -u www-data \
   "$APP_SLUG-app" suitecrm-install
 
 info "Administrateur : $ADMIN_USER (mot de passe dans $LOCAL_ENV_FILE)"
+
+if [ "${DATA:-}" = prod ]; then
+  "$SCRIPTS/support/copy.sh"
+fi
