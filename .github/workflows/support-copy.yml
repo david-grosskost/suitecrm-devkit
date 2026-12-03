@@ -1,0 +1,143 @@
+# A copy of a client's production for the support, called by the project's
+# « Copie pour le support » workflow:
+#   jobs:
+#     copy:
+#       uses: david-grosskost/suitecrm-devkit/.github/workflows/support-copy.yml@vX.Y.Z
+#       with:
+#         recipient: age1…   # public key of the computer (make support@key)
+#       secrets: inherit
+#
+# Runs in the environment production: copying the client's data waits for
+# the approval of its reviewer. The production is only read.
+# 1. On the production's server: server.sh capture (database, custom/,
+#    upload/, config_override.php), never its secrets.
+# 2. Encrypted on this runner with age for the given public key: only the
+#    computer holding its private part can read it (make support@import).
+# 3. Kept one day as an artifact of this run (support-<instance>-<run>),
+#    then deleted by GitHub. The plain copy never leaves the runner, which
+#    deletes it.
+#
+# Settings: those of deploy.yml for the environment production.
+name: Copy a production for the support
+
+on:
+  workflow_call:
+    inputs:
+      recipient:
+        description: Public age key of the computer (make support@key), age1…
+        type: string
+        required: true
+    secrets:
+      DEPLOY_SSH_KEY:
+        required: true
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  copy:
+    runs-on: ubuntu-latest
+    environment:
+      name: production
+    # Never during a deployment of the production.
+    concurrency:
+      group: deploy-${{ github.repository }}-production
+      cancel-in-progress: false
+    permissions:
+      contents: read
+    env:
+      RECIPIENT: ${{ inputs.recipient }}
+      APP_SLUG: ${{ vars.APP_SLUG }}
+      DEPLOY_HOST: ${{ vars.DEPLOY_HOST }}
+      DEPLOY_USER: ${{ vars.DEPLOY_USER }}
+    steps:
+      - name: Check the settings
+        run: |
+          failed=0
+          error () { echo "::error::$*"; failed=1; }
+          for key in APP_SLUG DEPLOY_HOST DEPLOY_USER; do
+            [ -n "${!key}" ] || error "variable $key manquante (environnement production ou dépôt)"
+          done
+          [[ $APP_SLUG =~ ^[a-z0-9][a-z0-9-]*$ ]] || error "APP_SLUG invalide : $APP_SLUG"
+          [[ $RECIPIENT =~ ^age1[0-9a-z]{58}$ ]] \
+            || error "clé publique invalide : attendu age1… (make support@key sur l'ordinateur qui recevra la copie)"
+          [ "$failed" = 0 ] || exit 1
+          {
+            echo "TARGET=$DEPLOY_USER@$DEPLOY_HOST"
+            echo "REMOTE_DIR=/srv/suitecrm/$APP_SLUG"
+            echo "ARTIFACT=support-$APP_SLUG-$GITHUB_RUN_ID"
+          } >> "$GITHUB_ENV"
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      # The devkit version of the project (composer.lock), for deploy/server.sh.
+      - name: Install the devkit
+        run: make
+
+      - name: Configure SSH
+        env:
+          DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          DEPLOY_KNOWN_HOSTS: ${{ vars.DEPLOY_KNOWN_HOSTS }}
+        run: |
+          [ -n "$DEPLOY_KNOWN_HOSTS" ] || { echo "::error::variable DEPLOY_KNOWN_HOSTS manquante"; exit 1; }
+          install -m 700 -d ~/.ssh
+          printf '%s\n' "$DEPLOY_KNOWN_HOSTS" > ~/.ssh/known_hosts
+          ( umask 077 && printf '%s\n' "$DEPLOY_SSH_KEY" > ~/.ssh/id_ed25519 )
+
+      # The devkit's server.sh, beside the production's own (which may be
+      # older): removed with the capture.
+      - name: Capture ${{ vars.APP_SLUG }}
+        run: |
+          devkit=vendor/david-grosskost/suitecrm-devkit
+          scp -q "$devkit/deploy/server.sh" "$TARGET:$REMOTE_DIR/server-capture.sh"
+          # shellcheck disable=SC2029 # expanded here on purpose: checked values
+          ssh "$TARGET" "bash '$REMOTE_DIR/server-capture.sh' capture"
+          ( umask 077 && mkdir -p "$RUNNER_TEMP/capture" )
+          scp -q "$TARGET:$REMOTE_DIR/capture/db.sql.gz" "$TARGET:$REMOTE_DIR/capture/files.tar.gz" "$RUNNER_TEMP/capture/"
+          # shellcheck disable=SC2029 # expanded here on purpose: checked values
+          ssh "$TARGET" "rm -rf '$REMOTE_DIR/capture' '$REMOTE_DIR/server-capture.sh'"
+
+      - name: Encrypt the copy for the computer
+        run: |
+          sudo apt-get install -y -qq age >/dev/null
+          printf '%s\n' "$APP_SLUG ($(date -u +%Y-%m-%dT%H:%MZ))" > "$RUNNER_TEMP/capture/source"
+          mkdir -p "$RUNNER_TEMP/out"
+          tar -C "$RUNNER_TEMP/capture" -cf - db.sql.gz files.tar.gz source \
+            | age -r "$RECIPIENT" -o "$RUNNER_TEMP/out/$ARTIFACT.tar.age"
+          rm -rf "$RUNNER_TEMP/capture"
+          echo "Copie chiffrée : $(du -h "$RUNNER_TEMP/out/$ARTIFACT.tar.age" | cut -f1)"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ env.ARTIFACT }}
+          path: ${{ runner.temp }}/out/${{ env.ARTIFACT }}.tar.age
+          retention-days: 1
+          if-no-files-found: error
+
+      - name: Summary
+        if: always()
+        run: |
+          if [ "${{ job.status }}" = success ]; then
+            {
+              echo "✅ Copie de la prod $APP_SLUG, chiffrée pour l'ordinateur de la clé \`${RECIPIENT:0:16}…\`"
+              echo ""
+              echo "1. Télécharger l'artefact \`$ARTIFACT\` (bas de cette page), gardé **un jour**."
+              echo "2. Dans le projet, sur cet ordinateur : \`make support@import FILE=<chemin>/$ARTIFACT.zip\`."
+              echo "3. Dès que le problème est compris : \`make support@clean\`, et supprimer le fichier téléchargé."
+              echo ""
+              echo "Vraies données du client : ne pas les copier ailleurs. La prod n'a pas été modifiée."
+            } >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "❌ Copie non faite : voir les étapes. La prod n'a pas été modifiée." >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      # Whatever happened: no plain copy of the client's data left behind.
+      - name: Remove the captures and the SSH key
+        if: always()
+        run: |
+          if [ -n "${TARGET:-}" ] && [ -f ~/.ssh/id_ed25519 ]; then
+            # shellcheck disable=SC2029 # expanded here on purpose: checked values
+            ssh "$TARGET" "rm -rf '$REMOTE_DIR/capture' '$REMOTE_DIR/server-capture.sh'" || true
+          fi
+          rm -rf "$RUNNER_TEMP/capture" "$RUNNER_TEMP/out" ~/.ssh/id_ed25519

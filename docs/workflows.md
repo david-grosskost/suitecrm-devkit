@@ -22,6 +22,7 @@ en tête du fichier du workflow.
 | `demo-configure.yml` | à la demande, après `deploy.yml` | prépare une démo pour un client : extensions, administrateurs (commercial et prospect), logo |
 | `demo-delete.yml` | à la demande | supprime une démo pour un client, ou le staging d'un client, données comprises, après confirmation par son nom |
 | `staging-refresh.yml` | à la demande, après `deploy.yml` en staging | recopie la prod d'un client dans son staging (approbation de la prod), la prod n'est que lue |
+| `support-copy.yml` | à la demande | copie de la prod d'un client, chiffrée pour un seul ordinateur, gardée un jour (approbation de la prod) |
 | `extensions.yml` | à la demande | installe des extensions du catalogue de l'image dans le staging ou la prod (approbation de la prod) |
 | `promote.yml` | à la demande, après `deploy.yml` en production | passe une démo en prod : sa base et ses fichiers remplacent la prod neuve du client, données de démo retirées |
 | `zap.yml` | planifié (hebdomadaire) | scan passif OWASP ZAP d'une instance en ligne ; échoue sur une alerte à haut risque |
@@ -204,4 +205,29 @@ adresses comprises.
    prod et les extensions du lot. Recette par le client.
 3. **Deploy** en `production` avec la même version, puis **Installer des extensions**
    (`extensions.yml`, environnement `production`, approbation) avec le même lot.
+
+## Support d'un client
+
+Pour reproduire un problème d'un client **sur son poste**, avec ses vraies données, **sans
+accès au serveur** : une copie de sa prod, chiffrée pour un seul ordinateur.
+
+1. Sur le poste, dans le dépôt du client : `make support@key` (une fois) affiche la clé
+   publique de l'ordinateur (`age1…`, pas secrète).
+2. **Actions › Copie pour le support › Run workflow**, avec cette clé :
+   `support-copy.yml` capture la prod (`server.sh capture`, lue seulement), la chiffre avec
+   [age](https://age-encryption.org) pour cette clé et la garde **un jour** comme artefact
+   du run. Dans l'environnement `production` : **la copie des données du client attend
+   l'approbation de son relecteur**. La copie en clair ne quitte jamais la machine de GitHub,
+   qui l'efface.
+3. Télécharger l'artefact (bas de la page du run), puis
+   `make support@import FILE=<chemin>/support-<client>-<run>.zip` : l'instance locale prend
+   la base et les fichiers de la prod (son état local est gardé une fois), les extensions
+   sont réinstallées depuis l'image locale.
+4. Corriger, essayer ; la correction suit le chemin habituel : pull request, version,
+   **Staging** (recette sur la copie de la prod), puis la prod.
+5. Dès que le problème est compris : `make support@clean` (retour à l'état local, copie
+   effacée du poste), et supprimer le fichier téléchargé.
+
+Seul l'ordinateur de la clé peut lire la copie : un artefact téléchargé par quelqu'un
+d'autre est illisible. Une copie par besoin, effacée après.
 

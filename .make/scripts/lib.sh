@@ -146,6 +146,24 @@ compose () {
 # Project directory as Docker Desktop understands it: F:/projects/... under Git Bash.
 host_pwd () { pwd -W 2>/dev/null || pwd; }
 
+# Support copies (make support@*): the age key of this computer, and the
+# working files of an import, in .tools/ (never committed).
+SUPPORT_DIR=".tools/support"
+SUPPORT_KEY="$SUPPORT_DIR/age-key.txt"
+# Small image with the tools of the support copies, installed on the fly.
+SUPPORT_IMAGE="alpine:3.22"
+
+# Runs a shell command in a throwaway container with age and unzip, the
+# project mounted on /app (works the same from Git Bash and Linux). As root,
+# to install them; what it writes in .tools/support/ is then given back to
+# the current user.
+#
+# @param string $1 Shell command, run in /app
+support_tools () {
+  MSYS_NO_PATHCONV=1 docker run --rm -i -v "$(host_pwd):/app" -w /app "$SUPPORT_IMAGE" \
+    sh -ec "apk add -q --no-cache age unzip >/dev/null; $1; chown -R $(id -u):$(id -g) /app/$SUPPORT_DIR 2>/dev/null || true"
+}
+
 # Runs a PHP command of the project (vendor/bin/...) in a throwaway container.
 #
 # @param string $@ Command and arguments, e.g. vendor/bin/phpstan analyse

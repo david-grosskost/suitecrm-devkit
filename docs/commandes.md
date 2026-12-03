@@ -73,6 +73,20 @@ make db@dump NAME=avant-essai
 make db@restore FILE=.tools/dumps/suitecrm-core-20261125-180105-avant-essai.sql.gz
 ```
 
+## support : la prod d'un client en local
+
+Pour reproduire un problème d'un client sur son poste, avec ses vraies données, sans accès
+au serveur (détail : [workflows](workflows.md#support-dun-client)).
+
+| Commande | Rôle |
+|---|---|
+| `support@key` | crée la clé age de cet ordinateur (une fois, `.tools/support/age-key.txt`, jamais envoyée) et affiche sa partie publique, à donner au workflow « Copie pour le support » |
+| `support@import FILE=…` | déchiffre la copie téléchargée de GitHub et la met à la place de la base et des fichiers de l'instance locale (garde d'abord l'état local, une fois) ; extensions réinstallées, réparation rapide |
+| `support@clean` | remet l'état local d'avant la copie et efface ce qui reste de la copie sur le poste |
+
+Comptes et mots de passe de la prod : `make user@create` donne un administrateur à soi.
+Les e-mails restent dans le Mailpit local.
+
 ## user, logo, extensions : l'instance comme dans l'administration
 
 Elles passent par les scripts de l'image de suitecrm-core, comme les workflows de démo
