@@ -3,7 +3,7 @@
 #     deploy:
 #       uses: david-grosskost/suitecrm-devkit/.github/workflows/deploy.yml@vX.Y.Z
 #       with:
-#         environment: demo          # GitHub environment: demo or production
+#         environment: demo          # GitHub environment: demo, staging or production
 #         version: 0.2.0             # or v0.2.0: image and tag of the release;
 #                                    # empty: the latest release
 #         demo: Cyclo Simon          # optional: a demo for a client (below)
@@ -13,7 +13,13 @@
 # demo-<name> (« Cyclo Simon » → demo-cyclo-simon), and its address, on the
 # domain of the demo environment's APP_HOST (demo-cyclo-simon.example.com).
 # The same name in seed.yml, demo-configure.yml and demo-delete.yml finds the
-# same demo. Outputs: app_slug, app_host, version.
+# same demo. Outputs: app_slug, app_host, deploy_host, version.
+#
+# The staging of a client (environment staging, its own server and address):
+# a demo instance (Mailpit, no email out, not backed up) whose APP_SLUG is
+# staging-<client>, filled with a copy of the production by
+# staging-refresh.yml. Its server is that of the environment: the stagings
+# of many clients may spread over several servers.
 #
 # Runs over SSH, as the deploy user: copies the compose files and
 # .env.local.example of the release (the project's own, else those of its
@@ -39,7 +45,7 @@ on:
   workflow_call:
     inputs:
       environment:
-        description: GitHub environment, demo or production
+        description: GitHub environment, demo, staging or production
         type: string
         required: true
       version:
@@ -53,6 +59,14 @@ on:
     secrets:
       DEPLOY_SSH_KEY:
         required: true
+      # OVH API key of the DNS (deploy/dns.sh): without it, the zone's
+      # wildcard must lead to the right server.
+      OVH_APPLICATION_KEY:
+        required: false
+      OVH_APPLICATION_SECRET:
+        required: false
+      OVH_CONSUMER_KEY:
+        required: false
     outputs:
       app_slug:
         description: Instance deployed
@@ -60,6 +74,9 @@ on:
       app_host:
         description: Its address
         value: ${{ jobs.deploy.outputs.app_host }}
+      deploy_host:
+        description: Its server
+        value: ${{ jobs.deploy.outputs.deploy_host }}
       version:
         description: Version deployed
         value: ${{ jobs.deploy.outputs.version }}
@@ -86,6 +103,7 @@ jobs:
     outputs:
       app_slug: ${{ steps.settings.outputs.app_slug }}
       app_host: ${{ steps.settings.outputs.app_host }}
+      deploy_host: ${{ steps.settings.outputs.deploy_host }}
       version: ${{ steps.settings.outputs.version }}
     env:
       ENVIRONMENT: ${{ inputs.environment }}
@@ -110,8 +128,14 @@ jobs:
           done
           case "$ENVIRONMENT" in
             demo) app_env=demo ;;
+            # A demo instance holding a copy of the production: never an
+            # email out, never backed up.
+            staging)
+              app_env=demo
+              [[ $ENV_APP_SLUG =~ ^staging- ]] \
+                || { echo "::error::APP_SLUG de l'environnement staging : staging-<client> (reçu « $ENV_APP_SLUG »)"; failed=1; } ;;
             production) app_env=prod ;;
-            *) echo "::error::environnement inconnu : $ENVIRONMENT (demo ou production)"; failed=1 ;;
+            *) echo "::error::environnement inconnu : $ENVIRONMENT (demo, staging ou production)"; failed=1 ;;
           esac
           [ "$failed" = 0 ] || exit 1
 
@@ -152,6 +176,7 @@ jobs:
           {
             echo "app_slug=$app_slug"
             echo "app_host=$app_host"
+            echo "deploy_host=$DEPLOY_HOST"
             echo "version=$version"
           } >> "$GITHUB_OUTPUT"
 
@@ -173,6 +198,25 @@ jobs:
           install -m 700 -d ~/.ssh
           printf '%s\n' "$DEPLOY_KNOWN_HOSTS" > ~/.ssh/known_hosts
           ( umask 077 && printf '%s\n' "$DEPLOY_SSH_KEY" > ~/.ssh/id_ed25519 )
+
+      # The address follows the instance's server, with one minute of life:
+      # explicit, it wins over the zone's wildcard (an instance may live on any
+      # server), and a failover is seen within a minute. The inbox of a demo
+      # or a staging (mail-<address>) too. Skipped without the OVH key.
+      - name: Point the address to ${{ vars.DEPLOY_HOST }}
+        env:
+          OVH_APPLICATION_KEY: ${{ secrets.OVH_APPLICATION_KEY }}
+          OVH_APPLICATION_SECRET: ${{ secrets.OVH_APPLICATION_SECRET }}
+          OVH_CONSUMER_KEY: ${{ secrets.OVH_CONSUMER_KEY }}
+          DNS_ZONE: ${{ vars.DNS_ZONE }}
+        run: |
+          ip="$(getent ahostsv4 "$DEPLOY_HOST" | awk 'NR == 1 {print $1}')"
+          [ -n "$ip" ] || { echo "::error::adresse IP de $DEPLOY_HOST introuvable"; exit 1; }
+          dns=vendor/david-grosskost/suitecrm-devkit/deploy/dns.sh
+          bash "$dns" point "$APP_HOST" "$ip"
+          if [ "$APP_ENV" = demo ]; then
+            bash "$dns" point "mail-$APP_HOST" "$ip"
+          fi
 
       # Before copying the files: the backup must hold the compose files of
       # the version in service, those a restore starts again. Skipped with a
@@ -218,11 +262,12 @@ jobs:
         id: smoke
         run: make test@smoke
 
-      # The inbox of a demo holds every email it sent: never open without its
+      # The inbox of a demo holds every email it sent (a staging's, those
+      # written from the client's real data): never open without its
       # password (MAILPIT_PASSWORD, compose.demo.yaml). No rollback on failure:
       # the previous version runs with the same Mailpit settings.
       - name: Check that the demo inbox asks for a password
-        if: inputs.environment == 'demo'
+        if: inputs.environment == 'demo' || inputs.environment == 'staging'
         run: |
           failed=0
           for path in / /api/v1/info; do

@@ -1,6 +1,8 @@
 # Deletes a demo for a client, data included: its containers, its directory
 # /srv/suitecrm/demo-<name> and everything in it. Called by the project's
-# « Supprimer une démo » workflow (and later by the demo builder):
+# « Supprimer une démo » workflow (and later by the demo builder), or, with
+# environment: staging and no demo, by its « Supprimer le staging » one (the
+# staging-<client> of that environment):
 #   jobs:
 #     delete:
 #       uses: david-grosskost/suitecrm-devkit/.github/workflows/demo-delete.yml@vX.Y.Z
@@ -23,20 +25,28 @@ on:
   workflow_call:
     inputs:
       environment:
-        description: GitHub environment, demo only
+        description: GitHub environment, demo or staging
         type: string
         default: demo
       demo:
-        description: Name of the client (as in deploy.yml)
+        description: Name of the client (as in deploy.yml), environment demo
         type: string
-        required: true
+        default: ""
       confirm:
-        description: The name of the demo (demo-…), typed again
+        description: The name of the instance (demo-…, staging-…), typed again
         type: string
         required: true
     secrets:
       DEPLOY_SSH_KEY:
         required: true
+      # OVH API key of the DNS (deploy/dns.sh): without it, the zone's
+      # wildcard must lead to the right server.
+      OVH_APPLICATION_KEY:
+        required: false
+      OVH_APPLICATION_SECRET:
+        required: false
+      OVH_CONSUMER_KEY:
+        required: false
 
 defaults:
   run:
@@ -51,7 +61,8 @@ jobs:
     concurrency:
       group: deploy-${{ github.repository }}-${{ inputs.demo || inputs.environment }}
       cancel-in-progress: false
-    permissions: {}
+    permissions:
+      contents: read
     env:
       ENVIRONMENT: ${{ inputs.environment }}
       DEMO: ${{ inputs.demo }}
@@ -65,28 +76,42 @@ jobs:
         run: |
           failed=0
           error () { echo "::error::$*"; failed=1; }
-          [ "$ENVIRONMENT" = demo ] || error "démo : environnement demo uniquement (reçu « $ENVIRONMENT »)"
           for key in ENV_APP_SLUG ENV_APP_HOST DEPLOY_HOST DEPLOY_USER; do
             [ -n "${!key}" ] || error "variable ${key#ENV_} manquante (environnement $ENVIRONMENT ou dépôt)"
           done
-
-          # Same rule as deploy.yml.
-          name="$(printf '%s' "$DEMO" | LC_ALL=C.UTF-8 iconv -f UTF-8 -t ASCII//TRANSLIT \
-            | tr '[:upper:]' '[:lower:]' | sed -E 's/[^a-z0-9]+/-/g; s/^-+//; s/-+$//')"
-          name="${name#demo-}"
-          app_slug="demo-$name"
-          { [ -n "$name" ] && [ "${#app_slug}" -le 40 ]; } || error "nom de démo invalide : « $DEMO »"
-          [ "$app_slug" != "$ENV_APP_SLUG" ] || error "$app_slug est la démo du projet lui-même : jamais supprimée ici"
-          [ "$CONFIRM" = "$app_slug" ] \
-            || error "confirmation : taper le nom de la démo, $app_slug (reçu « $CONFIRM »)"
+          case "$ENVIRONMENT" in
+            demo)
+              # Same rule as deploy.yml.
+              name="$(printf '%s' "$DEMO" | LC_ALL=C.UTF-8 iconv -f UTF-8 -t ASCII//TRANSLIT \
+                | tr '[:upper:]' '[:lower:]' | sed -E 's/[^a-z0-9]+/-/g; s/^-+//; s/-+$//')"
+              name="${name#demo-}"
+              app_slug="demo-$name" app_host="demo-$name.${ENV_APP_HOST#*.}"
+              { [ -n "$name" ] && [ "${#app_slug}" -le 40 ]; } || error "nom de démo invalide : « $DEMO »"
+              [ "$app_slug" != "$ENV_APP_SLUG" ] || error "$app_slug est la démo du projet lui-même : jamais supprimée ici"
+              ;;
+            staging)
+              # The environment's own instance, a staging-<client>.
+              app_slug="$ENV_APP_SLUG" app_host="$ENV_APP_HOST"
+              [[ $app_slug =~ ^staging- ]] || error "APP_SLUG de l'environnement staging : staging-<client> (reçu « $app_slug »)"
+              ;;
+            *) error "environnement : demo ou staging (reçu « $ENVIRONMENT »)" ;;
+          esac
+          [ "$CONFIRM" = "${app_slug:-}" ] \
+            || error "confirmation : taper le nom de l'instance, ${app_slug:-?} (reçu « $CONFIRM »)"
           [ "$failed" = 0 ] || exit 1
 
           {
             echo "APP_SLUG=$app_slug"
-            echo "APP_HOST=$app_slug.${ENV_APP_HOST#*.}"
+            echo "APP_HOST=$app_host"
             echo "TARGET=$DEPLOY_USER@$DEPLOY_HOST"
             echo "REMOTE_DIR=/srv/suitecrm/$app_slug"
           } >> "$GITHUB_ENV"
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      # The devkit version of the project (composer.lock), for deploy/dns.sh.
+      - name: Install the devkit
+        run: make
 
       - name: Configure SSH
         env:
@@ -104,16 +129,31 @@ jobs:
           ssh "$TARGET" "if [ -f '$REMOTE_DIR/server.sh' ]; then
               cd '$REMOTE_DIR' && bash server.sh remove '$APP_SLUG'
             else
-              echo 'Démo $APP_SLUG absente du serveur : rien à supprimer.'
+              echo '$APP_SLUG absente du serveur : rien à supprimer.'
             fi"
+
+      # Its addresses go too, if they lead to this server (deploy.yml points
+      # them). Skipped without the OVH key.
+      - name: Remove the address of ${{ env.APP_SLUG }}
+        env:
+          OVH_APPLICATION_KEY: ${{ secrets.OVH_APPLICATION_KEY }}
+          OVH_APPLICATION_SECRET: ${{ secrets.OVH_APPLICATION_SECRET }}
+          OVH_CONSUMER_KEY: ${{ secrets.OVH_CONSUMER_KEY }}
+          DNS_ZONE: ${{ vars.DNS_ZONE }}
+        run: |
+          ip="$(getent ahostsv4 "$DEPLOY_HOST" | awk 'NR == 1 {print $1}')"
+          [ -n "$ip" ] || { echo "::error::adresse IP de $DEPLOY_HOST introuvable"; exit 1; }
+          dns=vendor/david-grosskost/suitecrm-devkit/deploy/dns.sh
+          bash "$dns" delete "$APP_HOST" "$ip"
+          bash "$dns" delete "mail-$APP_HOST" "$ip"
 
       - name: Summary
         if: always()
         run: |
           if [ "${{ job.status }}" = success ]; then
-            echo "🗑️ Démo $APP_SLUG supprimée (https://$APP_HOST)" >> "$GITHUB_STEP_SUMMARY"
+            echo "🗑️ $APP_SLUG supprimée (https://$APP_HOST)" >> "$GITHUB_STEP_SUMMARY"
           else
-            echo "❌ Démo ${APP_SLUG:-?} non supprimée : voir les étapes" >> "$GITHUB_STEP_SUMMARY"
+            echo "❌ ${APP_SLUG:-?} non supprimée : voir les étapes" >> "$GITHUB_STEP_SUMMARY"
           fi
 
       - name: Remove the SSH key

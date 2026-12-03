@@ -20,7 +20,9 @@ en tête du fichier du workflow.
 | `deploy.yml` | à la demande, ou après une release | déploie une version sur un serveur en SSH ; sauvegarde le serveur avant, lance le smoke test après, remet la version précédente en cas d'échec |
 | `seed.yml` | à la demande | charge les données de démo dans une démo déployée ; refusé en production |
 | `demo-configure.yml` | à la demande, après `deploy.yml` | prépare une démo pour un client : extensions, administrateurs (commercial et prospect), logo |
-| `demo-delete.yml` | à la demande | supprime une démo pour un client, données comprises, après confirmation par son nom |
+| `demo-delete.yml` | à la demande | supprime une démo pour un client, ou le staging d'un client, données comprises, après confirmation par son nom |
+| `staging-refresh.yml` | à la demande, après `deploy.yml` en staging | recopie la prod d'un client dans son staging (approbation de la prod), la prod n'est que lue |
+| `extensions.yml` | à la demande | installe des extensions du catalogue de l'image dans le staging ou la prod (approbation de la prod) |
 | `promote.yml` | à la demande, après `deploy.yml` en production | passe une démo en prod : sa base et ses fichiers remplacent la prod neuve du client, données de démo retirées |
 | `zap.yml` | planifié (hebdomadaire) | scan passif OWASP ZAP d'une instance en ligne ; échoue sur une alerte à haut risque |
 
@@ -71,9 +73,28 @@ et `.env.local.example` de la release, avec `deploy/server.sh` du devkit, puis l
 installés. Les mots de passe sont générés sur le serveur au premier déploiement et ne le
 quittent jamais.
 
-Réglages attendus : environnement GitHub (`demo` ou `production`, avec relecteur obligatoire
-pour la production) portant `APP_SLUG` et `APP_HOST` ; au niveau du dépôt, le secret
-`DEPLOY_SSH_KEY` et les variables `DEPLOY_HOST`, `DEPLOY_USER`, `DEPLOY_KNOWN_HOSTS`.
+Réglages attendus : environnement GitHub (`demo`, `staging` ou `production`, avec relecteur
+obligatoire pour la production) portant `APP_SLUG` et `APP_HOST` ; au niveau du dépôt, le
+secret `DEPLOY_SSH_KEY` et les variables `DEPLOY_HOST`, `DEPLOY_USER`, `DEPLOY_KNOWN_HOSTS`.
+`DEPLOY_HOST` peut aussi être posé dans un environnement : il l'emporte sur celui du dépôt
+(ex. un staging sur un autre serveur que la prod).
+
+### L'adresse de l'instance (DNS)
+
+À chaque déploiement, l'adresse de l'instance est pointée vers son serveur, chez OVH, avec
+une durée de vie d'une minute (`deploy/dns.sh`) ; pour une démo ou un staging, l'adresse de
+son Mailpit (`mail-<adresse>`) aussi. Une entrée explicite l'emporte sur l'entrée générique
+de la zone (`*.david-grosskost.fr`) : une instance peut vivre sur n'importe quel serveur,
+sans rien régler à la main, et une bascule de secours se voit en une minute.
+`demo-delete.yml` retire les adresses de l'instance qu'il supprime (seulement si elles
+mènent à son serveur).
+
+Réglages : les secrets `OVH_APPLICATION_KEY`, `OVH_APPLICATION_SECRET` et
+`OVH_CONSUMER_KEY` du dépôt (une clé créée avec le formulaire de l'API OVH, nom
+`deploiement-github`, validité illimitée, quatre droits sur `/domain/zone/<zone>/*` : GET,
+POST, PUT, DELETE ; un lien pré-rempli n'en garde que le premier) ; la variable `DNS_ZONE`
+si la zone n'est pas les deux dernières parties de l'adresse. Sans ces secrets, rien n'est
+fait : l'entrée générique doit alors mener au bon serveur.
 
 ## Démos pour un client
 
@@ -146,4 +167,41 @@ Paramètres des e-mails) ; celui de la démo (Mailpit) n'existe pas en prod.
 Réglages du dépôt client, en plus de ceux de `deploy.yml` pour l'environnement
 `production` : la variable de dépôt `DEMO_DEPLOY_HOST` (le serveur de la démo). Sa clé
 `DEPLOY_SSH_KEY` ouvre les deux serveurs, et `DEPLOY_KNOWN_HOSTS` les connaît tous les deux.
+
+## Staging d'un client
+
+Le staging d'un client (`staging-<client>`) est une **copie de sa prod** où l'on essaie
+une nouvelle version et de nouvelles extensions avant de les livrer. C'est une instance de
+démo : **aucun e-mail ne part** (tous restent dans son Mailpit, protégé par mot de passe),
+elle n'est pas sauvegardée et se supprime à tout moment. Elle contient les **vraies données
+du client**, au moment de la copie, avec ses comptes et mots de passe de la prod.
+
+Son environnement GitHub `staging` (dans le dépôt client) porte `APP_SLUG`
+(`staging-<client>`), `APP_HOST` et son `DEPLOY_HOST` : le serveur du staging, qui peut ne
+pas être celui de la prod (répartir les stagings de nombreux clients sur plusieurs
+serveurs). La clé `DEPLOY_SSH_KEY` ouvre les serveurs de la prod et du staging, et
+`DEPLOY_KNOWN_HOSTS` les connaît.
+
+Le workflow « Staging » du dépôt client enchaîne :
+
+1. `deploy.yml` en `staging` : la version choisie (la dernière release par défaut) ;
+2. `staging-refresh.yml`, si demandé : capture de la prod (`server.sh capture`, lue
+   seulement), transport par la machine de GitHub, puis `server.sh refresh` dans le
+   staging (base et fichiers remplacés, extensions réinstallées depuis l'image du staging,
+   réparation rapide). Dans l'environnement `production` : **la copie des données du client
+   attend l'approbation de son relecteur** ;
+3. `extensions.yml` en `staging`, si des extensions sont indiquées : celles du lot à
+   essayer.
+
+« Supprimer le staging » (`demo-delete.yml`, environnement `staging`) le retire, données et
+adresses comprises.
+
+### Livrer un lot d'extensions
+
+1. Une pull request ajoute les extensions du lot au `composer.json` du dépôt client
+   (`feat: lot 1, …` : release-please en fait une version et son changelog).
+2. Fusion, release (ex. `v0.3.0`), puis **Staging** avec cette version, la copie de la
+   prod et les extensions du lot. Recette par le client.
+3. **Deploy** en `production` avec la même version, puis **Installer des extensions**
+   (`extensions.yml`, environnement `production`, approbation) avec le même lot.
 

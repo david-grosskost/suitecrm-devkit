@@ -1,0 +1,124 @@
+# Installs extensions of the image's catalogue in an instance of the project
+# (server.sh extensions, as the Module Loader does), called by the project:
+#   jobs:
+#     extensions:
+#       uses: david-grosskost/suitecrm-devkit/.github/workflows/extensions.yml@vX.Y.Z
+#       with:
+#         environment: production   # or staging
+#         extensions: french-company-fields pwa
+#       secrets: inherit
+#
+# A lot of extensions, delivered to a client: added to its project
+# (composer.json), released, tried in its staging (« Staging » workflow,
+# extensions to try), then deployed to its production and installed there
+# with this workflow. In production it waits for the approval of the
+# environment's reviewer, like a deployment. An extension already installed
+# is updated to the image's version; one missing from the image's catalogue
+# (not in the project's composer.json, or a version not yet deployed) stops
+# the run before anything is installed.
+#
+# Settings: those of deploy.yml for the environment.
+name: Install extensions
+
+on:
+  workflow_call:
+    inputs:
+      environment:
+        description: GitHub environment, staging or production
+        type: string
+        required: true
+      extensions:
+        description: Extensions to install, separated by spaces (e.g. pwa login-background)
+        type: string
+        required: true
+    secrets:
+      DEPLOY_SSH_KEY:
+        required: true
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  extensions:
+    runs-on: ubuntu-latest
+    environment:
+      name: ${{ inputs.environment }}
+      url: https://${{ vars.APP_HOST }}
+    # Never during a deployment of the same instance.
+    concurrency:
+      group: deploy-${{ github.repository }}-${{ inputs.environment }}
+      cancel-in-progress: false
+    permissions: {}
+    env:
+      ENVIRONMENT: ${{ inputs.environment }}
+      EXTENSIONS: ${{ inputs.extensions }}
+      APP_SLUG: ${{ vars.APP_SLUG }}
+      APP_HOST: ${{ vars.APP_HOST }}
+      DEPLOY_HOST: ${{ vars.DEPLOY_HOST }}
+      DEPLOY_USER: ${{ vars.DEPLOY_USER }}
+    steps:
+      - name: Check the settings
+        run: |
+          failed=0
+          error () { echo "::error::$*"; failed=1; }
+          case "$ENVIRONMENT" in
+            staging|production) ;;
+            *) error "environnement : staging ou production (reçu « $ENVIRONMENT »)" ;;
+          esac
+          for key in APP_SLUG APP_HOST DEPLOY_HOST DEPLOY_USER; do
+            [ -n "${!key}" ] || error "variable $key manquante (environnement $ENVIRONMENT ou dépôt)"
+          done
+          [[ $APP_SLUG =~ ^[a-z0-9][a-z0-9-]*$ ]] || error "APP_SLUG invalide : $APP_SLUG"
+          read -ra slugs <<< "$EXTENSIONS"
+          [ "${#slugs[@]}" -gt 0 ] || error "aucune extension indiquée"
+          for slug in "${slugs[@]}"; do
+            [[ $slug =~ ^[a-z0-9][a-z0-9-]*$ ]] || error "nom d'extension invalide : « $slug »"
+          done
+          [ "$failed" = 0 ] || exit 1
+          {
+            echo "SLUGS=${slugs[*]}"
+            echo "TARGET=$DEPLOY_USER@$DEPLOY_HOST"
+            echo "REMOTE_DIR=/srv/suitecrm/$APP_SLUG"
+          } >> "$GITHUB_ENV"
+
+      - name: Configure SSH
+        env:
+          DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          DEPLOY_KNOWN_HOSTS: ${{ vars.DEPLOY_KNOWN_HOSTS }}
+        run: |
+          [ -n "$DEPLOY_KNOWN_HOSTS" ] || { echo "::error::variable DEPLOY_KNOWN_HOSTS manquante"; exit 1; }
+          install -m 700 -d ~/.ssh
+          printf '%s\n' "$DEPLOY_KNOWN_HOSTS" > ~/.ssh/known_hosts
+          ( umask 077 && printf '%s\n' "$DEPLOY_SSH_KEY" > ~/.ssh/id_ed25519 )
+
+      # The catalogue first: nothing is installed unless every extension is
+      # in the image the instance runs.
+      - name: Install ${{ env.SLUGS }} in ${{ vars.APP_SLUG }}
+        run: |
+          log="$(mktemp)"
+          # shellcheck disable=SC2029 # expanded here on purpose: checked values
+          ssh "$TARGET" "docker exec -u www-data '$APP_SLUG-app' php /usr/local/share/suitecrm/packages.php list" | tee "$log"
+          missing=()
+          for slug in $SLUGS; do
+            grep -qE "^ +$slug +" "$log" || missing+=("$slug")
+          done
+          if [ "${#missing[@]}" -gt 0 ]; then
+            echo "::error::absentes de l'image de $APP_SLUG : ${missing[*]} (ajoutées au composer.json du projet, version publiée et déployée ?)"
+            exit 1
+          fi
+          # shellcheck disable=SC2029 # expanded here on purpose: checked values
+          ssh "$TARGET" "cd '$REMOTE_DIR' && bash server.sh extensions $SLUGS"
+
+      - name: Summary
+        if: always()
+        run: |
+          if [ "${{ job.status }}" = success ]; then
+            echo "✅ Installées dans $APP_SLUG (https://$APP_HOST) : $SLUGS" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "❌ Extensions non installées dans ${APP_SLUG:-?} : voir les étapes" >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Remove the SSH key
+        if: always()
+        run: rm -f ~/.ssh/id_ed25519
