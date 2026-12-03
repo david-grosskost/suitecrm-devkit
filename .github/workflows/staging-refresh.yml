@@ -1,0 +1,156 @@
+# Copy of a client's production into its staging (server.sh refresh), called
+# by the project's « Staging » workflow once the staging is deployed
+# (deploy.yml, environment staging):
+#   jobs:
+#     deploy:
+#       uses: david-grosskost/suitecrm-devkit/.github/workflows/deploy.yml@vX.Y.Z
+#       with: {environment: staging}
+#       secrets: inherit
+#     refresh:
+#       needs: deploy
+#       uses: david-grosskost/suitecrm-devkit/.github/workflows/staging-refresh.yml@vX.Y.Z
+#       with:
+#         staging_slug: ${{ needs.deploy.outputs.app_slug }}
+#         staging_host: ${{ needs.deploy.outputs.deploy_host }}
+#         staging_url: https://${{ needs.deploy.outputs.app_host }}
+#       secrets: inherit
+#
+# Runs in the environment production: copying the client's data waits for
+# the approval of its reviewer. The production is only read.
+# 1. On the production's server: server.sh capture (database, custom/,
+#    upload/, config_override.php), never its secrets.
+# 2. The capture travels through this runner (deleted at the end) to the
+#    staging's server, which may be another one.
+# 3. server.sh refresh puts it in place of the staging's data: accounts and
+#    passwords of the production, extensions installed again from the
+#    staging's image, emails kept in Mailpit.
+#
+# Settings: those of deploy.yml for the environments production and staging.
+# DEPLOY_SSH_KEY must open both servers, and DEPLOY_KNOWN_HOSTS hold both.
+name: Refresh a staging from production
+
+on:
+  workflow_call:
+    inputs:
+      staging_slug:
+        description: The staging's instance (deploy.yml output app_slug)
+        type: string
+        required: true
+      staging_host:
+        description: The staging's server (deploy.yml output deploy_host)
+        type: string
+        required: true
+      staging_url:
+        description: The staging's address, for the summary
+        type: string
+        required: true
+    secrets:
+      DEPLOY_SSH_KEY:
+        required: true
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  refresh:
+    runs-on: ubuntu-latest
+    environment:
+      name: production
+    # Never during a deployment of the production or of the staging.
+    concurrency:
+      group: deploy-${{ github.repository }}-production
+      cancel-in-progress: false
+    permissions:
+      contents: read
+    env:
+      APP_SLUG: ${{ vars.APP_SLUG }}
+      DEPLOY_HOST: ${{ vars.DEPLOY_HOST }}
+      DEPLOY_USER: ${{ vars.DEPLOY_USER }}
+      STAGING_SLUG: ${{ inputs.staging_slug }}
+      STAGING_HOST: ${{ inputs.staging_host }}
+      STAGING_URL: ${{ inputs.staging_url }}
+    steps:
+      - name: Check the settings
+        run: |
+          failed=0
+          error () { echo "::error::$*"; failed=1; }
+          for key in APP_SLUG DEPLOY_HOST DEPLOY_USER STAGING_SLUG STAGING_HOST; do
+            [ -n "${!key}" ] || error "$key manquant (environnement production, dépôt ou déploiement du staging)"
+          done
+          [[ $APP_SLUG =~ ^[a-z0-9][a-z0-9-]*$ ]] || error "APP_SLUG invalide : $APP_SLUG"
+          [[ $STAGING_SLUG =~ ^staging-[a-z0-9-]+$ ]] || error "instance de staging invalide : $STAGING_SLUG"
+          [[ $STAGING_HOST =~ ^[a-z0-9.-]+$ ]] || error "serveur du staging invalide : $STAGING_HOST"
+          [ "$failed" = 0 ] || exit 1
+          {
+            echo "TARGET=$DEPLOY_USER@$DEPLOY_HOST"
+            echo "REMOTE_DIR=/srv/suitecrm/$APP_SLUG"
+            echo "STAGING_TARGET=$DEPLOY_USER@$STAGING_HOST"
+            echo "STAGING_DIR=/srv/suitecrm/$STAGING_SLUG"
+          } >> "$GITHUB_ENV"
+          echo "De $APP_SLUG ($DEPLOY_HOST) vers $STAGING_SLUG ($STAGING_HOST)"
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      # The devkit version of the project (composer.lock), for deploy/server.sh.
+      - name: Install the devkit
+        run: make
+
+      - name: Configure SSH
+        env:
+          DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          DEPLOY_KNOWN_HOSTS: ${{ vars.DEPLOY_KNOWN_HOSTS }}
+        run: |
+          [ -n "$DEPLOY_KNOWN_HOSTS" ] || { echo "::error::variable DEPLOY_KNOWN_HOSTS manquante"; exit 1; }
+          install -m 700 -d ~/.ssh
+          printf '%s\n' "$DEPLOY_KNOWN_HOSTS" > ~/.ssh/known_hosts
+          ( umask 077 && printf '%s\n' "$DEPLOY_SSH_KEY" > ~/.ssh/id_ed25519 )
+
+      # The devkit's server.sh, beside the production's own (which may be
+      # older): removed with the capture.
+      - name: Capture ${{ vars.APP_SLUG }}
+        run: |
+          devkit=vendor/david-grosskost/suitecrm-devkit
+          scp -q "$devkit/deploy/server.sh" "$TARGET:$REMOTE_DIR/server-capture.sh"
+          # shellcheck disable=SC2029 # expanded here on purpose: checked values
+          ssh "$TARGET" "bash '$REMOTE_DIR/server-capture.sh' capture"
+          ( umask 077 && mkdir -p "$RUNNER_TEMP/capture" )
+          scp -q "$TARGET:$REMOTE_DIR/capture/db.sql.gz" "$TARGET:$REMOTE_DIR/capture/files.tar.gz" "$RUNNER_TEMP/capture/"
+          # shellcheck disable=SC2029 # expanded here on purpose: checked values
+          ssh "$TARGET" "rm -rf '$REMOTE_DIR/capture' '$REMOTE_DIR/server-capture.sh'"
+
+      - name: Refresh ${{ inputs.staging_slug }}
+        run: |
+          # shellcheck disable=SC2029 # expanded here on purpose: checked values
+          ssh "$STAGING_TARGET" "rm -rf '$STAGING_DIR/capture' && mkdir -m 700 '$STAGING_DIR/capture'"
+          scp -q "$RUNNER_TEMP/capture/db.sql.gz" "$RUNNER_TEMP/capture/files.tar.gz" "$STAGING_TARGET:$STAGING_DIR/capture/"
+          # shellcheck disable=SC2029 # expanded here on purpose: checked values
+          ssh "$STAGING_TARGET" "bash '$STAGING_DIR/server.sh' refresh"
+
+      - name: Summary
+        if: always()
+        run: |
+          if [ "${{ job.status }}" = success ]; then
+            {
+              echo "✅ Copie de la prod $APP_SLUG dans le staging : $STAGING_URL"
+              echo ""
+              echo "- Données, comptes et mots de passe de la prod (au moment de la copie)."
+              echo "- Aucun e-mail ne part : tous restent dans le Mailpit du staging (protégé par mot de passe)."
+              echo "- La prod n'a pas été modifiée."
+            } >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "❌ Copie de la prod dans le staging non terminée : voir les étapes. La prod n'a pas été modifiée." >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      # Whatever happened: no copy of the client's data left behind, but in the
+      # production and the staging.
+      - name: Remove the captures and the SSH key
+        if: always()
+        run: |
+          if [ -n "${STAGING_TARGET:-}" ] && [ -f ~/.ssh/id_ed25519 ]; then
+            # shellcheck disable=SC2029 # expanded here on purpose: checked values
+            ssh "$TARGET" "rm -rf '$REMOTE_DIR/capture' '$REMOTE_DIR/server-capture.sh'" || true
+            # shellcheck disable=SC2029 # expanded here on purpose: checked values
+            ssh "$STAGING_TARGET" "rm -rf '$STAGING_DIR/capture'" || true
+          fi
+          rm -rf "$RUNNER_TEMP/capture" ~/.ssh/id_ed25519

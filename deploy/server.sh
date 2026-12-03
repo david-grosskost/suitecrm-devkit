@@ -36,20 +36,31 @@
 # logo:     sets the logo of the instance (scripts/logo.php of the image) from
 #           an image copied next to this script (logo.png, logo.jpg or logo.gif).
 # remove:   deletes the demo, data included, given its name again as a
-#           confirmation. A demo only.
+#           confirmation. A demo or a staging only.
 #
 # The passage of a demo to production (promote.yml):
 #
 # capture:  on the demo's server, writes what makes the demo what it is into
 #           capture/: db.sql.gz (its database) and files.tar.gz (custom/,
 #           upload/, config_override.php). Never its secrets (config.php,
-#           .env.local): the production keeps its own. A demo only.
+#           .env.local): the production keeps its own. A demo, or a
+#           production for its staging (it only reads).
 # restore:  on the production's server, puts a capture copied into capture/
 #           in place of the freshly installed production: database and files,
 #           then quick repair, demo data removed (unseed), administrator's
 #           password set back to the production's own (single-use). Once only:
 #           the production is marked (PROMOTED_AT in .env.local), and refused
 #           afterwards, so that a second run never wipes what the client typed.
+#
+# The staging of a client (staging-<client>, staging-refresh.yml): a demo
+# instance (Mailpit, no email out) holding a copy of the production.
+#
+# refresh:  on the staging's server, puts a capture of the production copied
+#           into capture/ in place of the staging's data: database and files,
+#           extensions installed again from the staging's image (perhaps
+#           newer: that is what a staging tries), quick repair. The accounts
+#           and passwords are the production's. Run again at will. A staging
+#           only.
 #
 # @usage APP_ENV=demo APP_SLUG=demo-core APP_HOST=demo-core.example.com \
 #          APP_VERSION=0.2.0 bash server.sh deploy
@@ -63,6 +74,7 @@
 # @usage bash server.sh remove demo-cyclo-simon
 # @usage bash server.sh capture
 # @usage bash server.sh restore
+# @usage bash server.sh refresh
 set -euo pipefail
 cd "$(dirname "$0")"
 
@@ -278,6 +290,14 @@ require_demo () {
     || die "$1 : réservé aux démos (APP_ENV=${APP_ENV:-vide}, APP_SLUG=$APP_SLUG)"
 }
 
+# Fails outside a staging: a demo instance named staging-<client>.
+#
+# @param string $1 Command name, for error messages
+require_staging () {
+  [ "${APP_ENV:-}" = demo ] && [[ $APP_SLUG =~ ^staging- ]] \
+    || die "$1 : réservé aux stagings (APP_ENV=${APP_ENV:-vide}, APP_SLUG=$APP_SLUG)"
+}
+
 extensions () {
   local slug
   [ "$#" -gt 0 ] || die "extensions : indiquer au moins une extension"
@@ -381,9 +401,10 @@ remove () {
   [ -f "$LOCAL_ENV_FILE" ] || die "remove : $LOCAL_ENV_FILE absent : rien à supprimer ici"
   read_env_file .env
   read_env_file "$LOCAL_ENV_FILE"
-  require_demo remove
+  [ "${APP_ENV:-}" = demo ] && [[ $APP_SLUG =~ ^(demo|staging)- ]] \
+    || die "remove : réservé aux démos et aux stagings (APP_ENV=${APP_ENV:-vide}, APP_SLUG=$APP_SLUG)"
   [ "${1:-}" = "$APP_SLUG" ] \
-    || die "remove : confirmer en redonnant le nom de la démo, $APP_SLUG (reçu « ${1:-} »)"
+    || die "remove : confirmer en redonnant le nom de l'instance, $APP_SLUG (reçu « ${1:-} »)"
   [ "$dir" = "/srv/suitecrm/$APP_SLUG" ] \
     || die "remove : dossier inattendu $dir (attendu /srv/suitecrm/$APP_SLUG)"
 
@@ -397,12 +418,18 @@ remove () {
   fi
   cd /
   rm -rf "$dir"
-  info "Démo $APP_SLUG supprimée."
+  info "$APP_SLUG supprimée."
 }
 
 capture () {
   load_instance capture
-  require_demo capture
+  # A demo for its passage to production, a production for its staging:
+  # nothing is changed, the capture is only read.
+  case "${APP_ENV:-}" in
+    demo) require_demo capture ;;
+    prod) ;;
+    *) die "capture : une démo ou une prod (APP_ENV=${APP_ENV:-vide})" ;;
+  esac
   rm -rf capture
   ( umask 077 && mkdir capture )
   info "Capture de $APP_SLUG ($APP_HOST)"
@@ -427,13 +454,54 @@ restore_extensions () {
   slugs="$(docker exec -u www-data "$APP_SLUG-app" php "$IMAGE_SCRIPTS/packages.php" list \
     | awk '$0 ~ /installée/ && $1 ~ /^[a-z0-9][a-z0-9-]*$/ {print $1}')"
   if [ -z "$slugs" ]; then
-    info "Aucune extension installée dans la démo."
+    info "Aucune extension installée d'après la base."
     return 0
   fi
   for slug in $slugs; do
     docker exec -u www-data "$APP_SLUG-app" php "$IMAGE_SCRIPTS/packages.php" one-install "$slug" \
       || info "⚠ extension $slug : non réinstallée (absente de l'image de la prod ?), à reprendre dans Administration › Chargeur de module"
   done
+}
+
+# Fails unless a capture copied into capture/ is there and readable.
+#
+# @param string $1 Command name, for error messages
+require_capture () {
+  [ -f capture/db.sql.gz ] && [ -f capture/files.tar.gz ] \
+    || die "$1 : capture/db.sql.gz et capture/files.tar.gz attendus à côté de server.sh"
+  if ! gzip -t capture/db.sql.gz || ! gzip -t capture/files.tar.gz; then
+    die "$1 : capture abîmée (archive illisible)"
+  fi
+  require_image_script "$1" repair.php
+}
+
+# Puts the capture in place of this instance's database and files (restore,
+# refresh). The schedulers stay stopped: the caller starts them again.
+import_capture () {
+  # The schedulers would write meanwhile: stopped first.
+  compose stop cron
+
+  # The database, in place of this one (root, read inside the container).
+  docker exec "$APP_SLUG-db" sh -c 'MYSQL_PWD="$MARIADB_ROOT_PASSWORD" mariadb -uroot -e "DROP DATABASE \`$MARIADB_DATABASE\`; CREATE DATABASE \`$MARIADB_DATABASE\` CHARACTER SET utf8mb4 COLLATE utf8mb4_general_ci;"'
+  gunzip -c capture/db.sql.gz \
+    | docker exec -i "$APP_SLUG-db" sh -c 'MYSQL_PWD="$MARIADB_PASSWORD" mariadb -u"$MARIADB_USER" "$MARIADB_DATABASE"'
+
+  # The files: those of the capture replace these.
+  docker exec "$APP_SLUG-app" sh -c 'cd /var/www/html/public/legacy && rm -rf custom upload config_override.php'
+  docker exec -i -u www-data "$APP_SLUG-app" tar -C /var/www/html/public/legacy -xzf - < capture/files.tar.gz
+}
+
+# After import_capture: the extensions again, the caches rebuilt, a quick
+# repair.
+rebuild_after_import () {
+  # Before the caches go: SuiteCRM 8 then reads the extensions/ just written.
+  restore_extensions
+
+  # Caches built on the former data: rebuilt from the restored code and data.
+  docker exec "$APP_SLUG-app" sh -c 'rm -rf /var/www/html/cache/prod /var/www/html/public/legacy/cache/*'
+  compose restart app
+  compose up -d --wait --wait-timeout 300 app
+  docker exec -u www-data "$APP_SLUG-app" php "$IMAGE_SCRIPTS/repair.php"
 }
 
 restore () {
@@ -443,25 +511,10 @@ restore () {
   promoted="$(env_value "$LOCAL_ENV_FILE" PROMOTED_AT)"
   [ -z "$promoted" ] \
     || die "restore : $APP_SLUG est déjà passée en prod le $promoted : refusé, pour ne jamais écraser les saisies du client"
-  [ -f capture/db.sql.gz ] && [ -f capture/files.tar.gz ] \
-    || die "restore : capture/db.sql.gz et capture/files.tar.gz attendus à côté de server.sh"
-  if ! gzip -t capture/db.sql.gz || ! gzip -t capture/files.tar.gz; then
-    die "restore : capture abîmée (archive illisible)"
-  fi
-  require_image_script restore repair.php
+  require_capture restore
 
   info "Restauration de la capture dans $APP_SLUG ($APP_HOST)"
-  # The schedulers would write meanwhile: stopped first.
-  compose stop cron
-
-  # The database, in place of the fresh one (root, read inside the container).
-  docker exec "$APP_SLUG-db" sh -c 'MYSQL_PWD="$MARIADB_ROOT_PASSWORD" mariadb -uroot -e "DROP DATABASE \`$MARIADB_DATABASE\`; CREATE DATABASE \`$MARIADB_DATABASE\` CHARACTER SET utf8mb4 COLLATE utf8mb4_general_ci;"'
-  gunzip -c capture/db.sql.gz \
-    | docker exec -i "$APP_SLUG-db" sh -c 'MYSQL_PWD="$MARIADB_PASSWORD" mariadb -u"$MARIADB_USER" "$MARIADB_DATABASE"'
-
-  # The files: those of the demo replace those of the fresh install.
-  docker exec "$APP_SLUG-app" sh -c 'cd /var/www/html/public/legacy && rm -rf custom upload config_override.php'
-  docker exec -i -u www-data "$APP_SLUG-app" tar -C /var/www/html/public/legacy -xzf - < capture/files.tar.gz
+  import_capture
 
   # The administrator of the demo's database gets the production's password
   # back, single-use as after a fresh install (forget_admin_password).
@@ -471,14 +524,7 @@ restore () {
     docker exec -e HASH="$hash" "$APP_SLUG-db" sh -c 'MYSQL_PWD="$MARIADB_PASSWORD" mariadb -u"$MARIADB_USER" "$MARIADB_DATABASE" -e "UPDATE users SET user_hash = '\''$HASH'\'', system_generated_password = '\''1'\'' WHERE id = '\''1'\''"'
   fi
 
-  # Before the caches go: SuiteCRM 8 then reads the extensions/ just written.
-  restore_extensions
-
-  # Caches built on the fresh install: rebuilt from the restored code and data.
-  docker exec "$APP_SLUG-app" sh -c 'rm -rf /var/www/html/cache/prod /var/www/html/public/legacy/cache/*'
-  compose restart app
-  compose up -d --wait --wait-timeout 300 app
-  docker exec -u www-data "$APP_SLUG-app" php "$IMAGE_SCRIPTS/repair.php"
+  rebuild_after_import
   if docker exec "$APP_SLUG-app" test -f "$IMAGE_SCRIPTS/database/seeders/unseed.php"; then
     docker exec -u www-data "$APP_SLUG-app" php "$IMAGE_SCRIPTS/database/seeders/unseed.php"
   else
@@ -489,6 +535,21 @@ restore () {
   set_env_value "$LOCAL_ENV_FILE" PROMOTED_AT "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
   rm -rf capture
   info "Démo restaurée dans $APP_SLUG : https://$APP_HOST"
+}
+
+refresh () {
+  load_instance refresh
+  require_staging refresh
+  require_capture refresh
+
+  info "Copie de la prod dans $APP_SLUG ($APP_HOST)"
+  import_capture
+  rebuild_after_import
+  # Restarted with the app: its emails go to Mailpit (scripts/mail.php of the
+  # image, at each start of a demo instance), whatever the production had.
+  compose start cron
+  rm -rf capture
+  info "Staging à jour : https://$APP_HOST (comptes et mots de passe de la prod, e-mails dans Mailpit)"
 }
 
 case "${1:-}" in
@@ -502,5 +563,6 @@ case "${1:-}" in
   remove) remove "${2:-}" ;;
   capture) capture ;;
   restore) restore ;;
-  *) die "usage : server.sh deploy|rollback [version]|seed [seeder …]|extensions <slug …>|user|prospect|logo <fichier>|remove <démo>|capture|restore" ;;
+  refresh) refresh ;;
+  *) die "usage : server.sh deploy|rollback [version]|seed [seeder …]|extensions <slug …>|user|prospect|logo <fichier>|remove <démo>|capture|restore|refresh" ;;
 esac
