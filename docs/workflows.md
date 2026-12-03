@@ -236,6 +236,8 @@ l'historique d'Actions (qui, quand). Le déploiement en prod et la copie vers le
 gardent leur approbation.
 
 **Réglages, une fois par client** : l'environnement GitHub `support`, avec les mêmes
-variables que `production` (`APP_SLUG`, `APP_HOST`, `DEPLOY_HOST`) et **sans relecteur** ;
+variables que `production` (`APP_SLUG`, `APP_HOST`, `DEPLOY_HOST`), **sans relecteur**, et
+limité à la branche `main` (*Deployment branches and tags › Selected branches › main* : le
+workflow d'une branche modifiée ne peut pas s'en servir) ;
 `DEPLOY_USER`, `DEPLOY_KNOWN_HOSTS` et `DEPLOY_SSH_KEY` comme pour le déploiement. Sur le
 poste, une fois : `make git@gh`, puis `.tools/bin/gh auth login`.
