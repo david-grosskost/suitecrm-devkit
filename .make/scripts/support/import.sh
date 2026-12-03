@@ -1,78 +1,42 @@
 #!/usr/bin/env bash
-# Puts a copy of a client's production (« Copie pour le support » workflow
-# of its project, downloaded from GitHub) in place of the local instance's
-# data, to reproduce a problem on this computer.
-#
-# 1. Decrypts the copy with the key of this computer (make support@key):
-#    its database (db.sql.gz) and files (custom/, upload/,
-#    config_override.php), never the production's secrets.
-# 2. Keeps the local state first, once: the database (make db@dump,
-#    NAME=before-support) and the files (.tools/support/before-files.tar.gz),
-#    which make support@clean puts back.
-# 3. Database and files replaced, extensions installed again from the local
+# Puts a copy of the client's production (support/copy.sh) in place of the
+# local instance's data, to reproduce a problem on this computer:
+# 1. decrypted with the key of this computer: its database (db.sql.gz) and
+#    files (custom/, upload/, config_override.php), never its secrets;
+# 2. database and files replaced, extensions installed again from the local
 #    image, caches emptied, quick repair. Emails stay in the local Mailpit.
+# The accounts and passwords are those of the production. Real data of a
+# client: removed with make app@uninstall once the problem is understood.
 #
-# The accounts and passwords are those of the production: make user@create
-# gives an administrator of one's own. Real data of a client: removed with
-# make support@clean as soon as the problem is understood.
-#
-# @usage make support@import FILE=~/Downloads/support-cyclo-simon-123.zip
+# @param FILE The encrypted copy (.age), inside the project
 set -euo pipefail
 . "$(dirname "$0")/../lib.sh"
 
-load_env support@import
-require_app_env support@import local
+load_env "app@install DATA=prod"
+require_app_env "app@install DATA=prod" local
 
 app="${APP_SLUG:?APP_SLUG manquant dans .env}-app"
 db="$APP_SLUG-db"
 for container in "$app" "$db"; do
   [ "$(docker inspect -f '{{.State.Running}}' "$container" 2>/dev/null)" = true ] \
-    || die "support@import : conteneur $container arrêté — lancer « make app@start »"
+    || die "app@install DATA=prod : conteneur $container arrêté"
 done
-[ -f "$SUPPORT_KEY" ] || die "support@import : pas de clé sur cet ordinateur — « make support@key », puis demander une copie"
-file="${FILE:-}"
-[ -n "$file" ] || die "support@import : FILE=<copie téléchargée> (ex. FILE=~/Downloads/support-cyclo-simon-123.zip)"
-[ -f "$file" ] || die "support@import : fichier introuvable : $file"
+[ -f "${FILE:-}" ] || die "app@install DATA=prod : copie introuvable : ${FILE:-}"
 
-# The copy, inside the project (the containers see it there), cleared at the end.
+# Decrypted inside the project (the throwaway container sees it there),
+# removed at the end.
 work="$SUPPORT_DIR/import"
 rm -rf "$work"
 mkdir -p "$work"
 trap 'rm -rf "$work"' EXIT
-cp "$file" "$work/"
-name="$(basename "$file")"
-
-# A GitHub artifact comes zipped: the encrypted copy is inside.
 info "Déchiffrement de la copie…"
-support_tools "cd '$work'
-  case '$name' in *.zip) unzip -q '$name' && rm -f '$name' ;; esac
-  set -- *.age
-  [ -f \"\$1\" ] || { echo 'pas de fichier .age dans la copie' >&2; exit 1; }
-  age -d -i '/app/$SUPPORT_KEY' \"\$1\" | tar -xf -
-  rm -f ./*.age" \
-  || die "support@import : copie illisible (autre ordinateur ? demander une copie pour la clé de « make support@key »)"
+support_tools "age -d -i '/app/$SUPPORT_KEY' '/app/$FILE' | tar -C '/app/$work' -xf -" \
+  || die "app@install DATA=prod : copie illisible avec la clé de cet ordinateur"
 for part in db.sql.gz files.tar.gz; do
-  [ -f "$work/$part" ] || die "support@import : $part absent de la copie"
-  gzip -t "$work/$part" || die "support@import : $part abîmé"
+  [ -f "$work/$part" ] || die "app@install DATA=prod : $part absent de la copie"
+  gzip -t "$work/$part" || die "app@install DATA=prod : $part abîmé"
 done
-
 source_name="$(cat "$work/source" 2>/dev/null || echo "?")"
-cat <<MSG
-
-  La base et les fichiers de $APP_SLUG (en local) seront remplacés par la copie
-  de la prod « $source_name » : ses vraies données, ses comptes et ses mots de passe.
-
-MSG
-read -r -p "  Continuer ? [o/N] " answer
-[[ $answer =~ ^[oOyY]$ ]] || die "support@import : annulé."
-
-# The local state, kept once: a second import keeps the first one's.
-if [ ! -f "$SUPPORT_DIR/before-files.tar.gz" ]; then
-  NAME=before-support "$SCRIPTS/db/dump.sh"
-  docker exec "$app" sh -c 'cd /var/www/html/public/legacy && tar -czf - custom upload $([ -f config_override.php ] && echo config_override.php)' \
-    > "$SUPPORT_DIR/before-files.tar.gz"
-  info "État local gardé (base : dump before-support, fichiers : $SUPPORT_DIR/before-files.tar.gz)."
-fi
 
 compose stop cron
 info "Import de la base…"
@@ -102,9 +66,9 @@ compose start cron
 
 cat <<MSG
 
-  Copie de « $source_name » en place : https://${APP_HOST:-$APP_SLUG.dev.localhost}
+  Copie de la prod « $source_name » en place : https://${APP_HOST:-$APP_SLUG.dev.localhost}
   - comptes et mots de passe de la prod ; un administrateur à soi : make user@create
   - e-mails dans le Mailpit local, jamais envoyés
-  - vraies données d'un client : « make support@clean » dès que le problème est compris
+  - vraies données d'un client : « make app@uninstall » dès que le problème est compris
 
 MSG

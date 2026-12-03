@@ -146,7 +146,7 @@ compose () {
 # Project directory as Docker Desktop understands it: F:/projects/... under Git Bash.
 host_pwd () { pwd -W 2>/dev/null || pwd; }
 
-# Support copies (make support@*): the age key of this computer, and the
+# Copies of a production (make app@install DATA=prod): the age key of this computer, and the
 # working files of an import, in .tools/ (never committed).
 SUPPORT_DIR=".tools/support"
 SUPPORT_KEY="$SUPPORT_DIR/age-key.txt"

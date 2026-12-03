@@ -1,30 +1,35 @@
-# A copy of a client's production for the support, called by the project's
+# A copy of a client's production for the support, run by
+# make app@install DATA=prod (scripts/support/copy.sh) through the project's
 # « Copie pour le support » workflow:
 #   jobs:
 #     copy:
 #       uses: david-grosskost/suitecrm-devkit/.github/workflows/support-copy.yml@vX.Y.Z
 #       with:
-#         recipient: age1…   # public key of the computer (make support@key)
+#         recipient: ${{ inputs.recipient }}   # public age key of the computer
 #       secrets: inherit
 #
-# Runs in the environment production: copying the client's data waits for
-# the approval of its reviewer. The production is only read.
+# Runs in the environment support, without reviewer: whoever can run the
+# workflows of the client's repository can take a copy, without waiting for
+# anyone; each copy stays in the history of Actions (who, when). The
+# production is only read.
 # 1. On the production's server: server.sh capture (database, custom/,
 #    upload/, config_override.php), never its secrets.
 # 2. Encrypted on this runner with age for the given public key: only the
-#    computer holding its private part can read it (make support@import).
+#    computer holding its private part can read it.
 # 3. Kept one day as an artifact of this run (support-<instance>-<run>),
 #    then deleted by GitHub. The plain copy never leaves the runner, which
 #    deletes it.
 #
-# Settings: those of deploy.yml for the environment production.
+# Settings: the GitHub environment support, with the same variables as
+# production (APP_SLUG, APP_HOST, DEPLOY_HOST) and no reviewer; DEPLOY_USER,
+# DEPLOY_KNOWN_HOSTS and DEPLOY_SSH_KEY as for deploy.yml.
 name: Copy a production for the support
 
 on:
   workflow_call:
     inputs:
       recipient:
-        description: Public age key of the computer (make support@key), age1…
+        description: Public age key of the computer, age1… (sent by make app@install DATA=prod)
         type: string
         required: true
     secrets:
@@ -39,11 +44,9 @@ jobs:
   copy:
     runs-on: ubuntu-latest
     environment:
-      name: production
-    # Never during a deployment of the production.
-    concurrency:
-      group: deploy-${{ github.repository }}-production
-      cancel-in-progress: false
+      name: support
+    # Not tied to the deployments of the production: a deployment waiting
+    # for its approval must not keep the support waiting. Read only.
     permissions:
       contents: read
     env:
@@ -57,11 +60,11 @@ jobs:
           failed=0
           error () { echo "::error::$*"; failed=1; }
           for key in APP_SLUG DEPLOY_HOST DEPLOY_USER; do
-            [ -n "${!key}" ] || error "variable $key manquante (environnement production ou dépôt)"
+            [ -n "${!key}" ] || error "variable $key manquante (environnement support ou dépôt)"
           done
           [[ $APP_SLUG =~ ^[a-z0-9][a-z0-9-]*$ ]] || error "APP_SLUG invalide : $APP_SLUG"
           [[ $RECIPIENT =~ ^age1[0-9a-z]{58}$ ]] \
-            || error "clé publique invalide : attendu age1… (make support@key sur l'ordinateur qui recevra la copie)"
+            || error "clé publique invalide : attendu age1… (lancer plutôt make app@install DATA=prod)"
           [ "$failed" = 0 ] || exit 1
           {
             echo "TARGET=$DEPLOY_USER@$DEPLOY_HOST"
@@ -122,9 +125,8 @@ jobs:
             {
               echo "✅ Copie de la prod $APP_SLUG, chiffrée pour l'ordinateur de la clé \`${RECIPIENT:0:16}…\`"
               echo ""
-              echo "1. Télécharger l'artefact \`$ARTIFACT\` (bas de cette page), gardé **un jour**."
-              echo "2. Dans le projet, sur cet ordinateur : \`make support@import FILE=<chemin>/$ARTIFACT.zip\`."
-              echo "3. Dès que le problème est compris : \`make support@clean\`, et supprimer le fichier téléchargé."
+              echo "Téléchargée et installée par \`make app@install DATA=prod\` ; artefact \`$ARTIFACT\` gardé **un jour**."
+              echo "Dès que le problème est compris : \`make app@uninstall\`."
               echo ""
               echo "Vraies données du client : ne pas les copier ailleurs. La prod n'a pas été modifiée."
             } >> "$GITHUB_STEP_SUMMARY"

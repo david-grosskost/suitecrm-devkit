@@ -51,6 +51,20 @@ sans `APP_HOST`.
 | `app@update` | récupère les images à jour, reconstruit l'image et recrée les conteneurs |
 | `app@repair` | réparation rapide de SuiteCRM (comme Administration → Réparer → Réparation rapide et reconstruction), puis vidage du cache de SuiteCRM 8 |
 | `app@config` | configuration Compose finale ; **affiche les mots de passe en clair** |
+| `app@uninstall` | supprime l'instance locale : conteneurs, base, fichiers, dumps de l'instance, `.env.local` (demande confirmation ; le code reste) ; en local uniquement |
+
+### La prod d'un client en local (support)
+
+```bash
+make app@install DATA=prod
+```
+
+Installe l'instance comme d'habitude, puis y met une copie de la prod du client, avec ses
+vraies données : pour reproduire un problème sur son poste, sans accès au serveur ni
+attente de personne (détail : [workflows](workflows.md#support-dun-client)). Une fois pour
+toutes avant : `make git@gh`, puis `.tools/bin/gh auth login`. Comptes et mots de passe :
+ceux de la prod (`make user@create` donne un administrateur à soi) ; les e-mails restent
+dans le Mailpit local. Dès que le problème est compris : `make app@uninstall`.
 
 ## db : la base de l'instance
 
@@ -72,20 +86,6 @@ make db@dump NAME=avant-essai
 # … essai …
 make db@restore FILE=.tools/dumps/suitecrm-core-20261125-180105-avant-essai.sql.gz
 ```
-
-## support : la prod d'un client en local
-
-Pour reproduire un problème d'un client sur son poste, avec ses vraies données, sans accès
-au serveur (détail : [workflows](workflows.md#support-dun-client)).
-
-| Commande | Rôle |
-|---|---|
-| `support@key` | crée la clé age de cet ordinateur (une fois, `.tools/support/age-key.txt`, jamais envoyée) et affiche sa partie publique, à donner au workflow « Copie pour le support » |
-| `support@import FILE=…` | déchiffre la copie téléchargée de GitHub et la met à la place de la base et des fichiers de l'instance locale (garde d'abord l'état local, une fois) ; extensions réinstallées, réparation rapide |
-| `support@clean` | remet l'état local d'avant la copie et efface ce qui reste de la copie sur le poste |
-
-Comptes et mots de passe de la prod : `make user@create` donne un administrateur à soi.
-Les e-mails restent dans le Mailpit local.
 
 ## user, logo, extensions : l'instance comme dans l'administration
 
