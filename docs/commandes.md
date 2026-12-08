@@ -99,6 +99,12 @@ sur un serveur.
 | `logo@set` | pose le logo de l'instance (`FILE=…`, PNG, JPEG ou GIF ; sous Git Bash, `F:` s'écrit `/f/`) |
 | `extensions@list` / `@install` / `@uninstall` | extensions de l'instance (`SLUGS="pwa login-background"`), comme le Chargeur de module |
 
+## client : un dépôt client
+
+| Commande | Rôle |
+|---|---|
+| `client@init CLIENT="LudoGeek" [ABOUT="…"]` | une fois, dans un dépôt tout juste créé depuis `suitecrm-client-template` : `APP_SLUG` et `APP_IMAGE` (`.env`), nom du paquet (`composer.json`), titre du `README.md`, et l'historique du modèle laissé derrière (`CHANGELOG.md` vidé, première version 0.1.0). Le slug est celui de la démo, tiré du même nom |
+
 ## composer : les dépendances PHP
 
 | Commande | Rôle |
