@@ -40,6 +40,14 @@ on:
         description: Name of the client of a demo (as in deploy.yml), empty for the environment's own instance
         type: string
         default: ""
+      server_host:
+        description: Server of a demo, from the suite-manager (empty, the environment's DEPLOY_HOST)
+        type: string
+        default: ""
+      server_host_key:
+        description: Its SSH public key, a known_hosts line without the host (with server_host)
+        type: string
+        default: ""
     secrets:
       DEPLOY_SSH_KEY:
         required: true
@@ -68,7 +76,9 @@ jobs:
       DEMO: ${{ inputs.demo }}
       ENV_APP_SLUG: ${{ vars.APP_SLUG }}
       ENV_APP_HOST: ${{ vars.APP_HOST }}
-      DEPLOY_HOST: ${{ vars.DEPLOY_HOST }}
+      DEPLOY_HOST: ${{ inputs.server_host || vars.DEPLOY_HOST }}
+      SERVER_HOST: ${{ inputs.server_host }}
+      SERVER_HOST_KEY: ${{ inputs.server_host_key }}
       DEPLOY_USER: ${{ vars.DEPLOY_USER }}
     steps:
       - name: Check the settings
@@ -100,6 +110,15 @@ jobs:
             || { echo "::error::seeders invalides : « $SEEDERS » (ex. core/accounts core/contacts)"; failed=1; }
           [[ $COUNT =~ ^[0-9]+$ ]] && [ "$COUNT" -le 1500 ] \
             || { echo "::error::count doit être un nombre de 0 à 1500 (reçu « $COUNT »)"; failed=1; }
+          # A server chosen in the suite-manager (demo only): its address and
+          # its public key, both or neither.
+          if [ -n "$SERVER_HOST$SERVER_HOST_KEY" ]; then
+            [ "$ENVIRONMENT" = demo ] || { echo "::error::server_host : environnement demo uniquement"; failed=1; }
+            [[ $SERVER_HOST =~ ^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$ ]] \
+              || { echo "::error::server_host invalide : « $SERVER_HOST »"; failed=1; }
+            [[ $SERVER_HOST_KEY =~ ^(ssh-ed25519|ecdsa-sha2-nistp(256|384|521)|ssh-rsa)\ [A-Za-z0-9+/]+={0,3}$ ]] \
+              || { echo "::error::server_host_key invalide (attendu : ssh-ed25519 AAAA…)"; failed=1; }
+          fi
           [ "$failed" = 0 ] || exit 1
           {
             echo "APP_SLUG=$APP_SLUG"
@@ -112,7 +131,7 @@ jobs:
       - name: Configure SSH
         env:
           DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
-          DEPLOY_KNOWN_HOSTS: ${{ vars.DEPLOY_KNOWN_HOSTS }}
+          DEPLOY_KNOWN_HOSTS: ${{ inputs.server_host_key != '' && format('{0} {1}', inputs.server_host, inputs.server_host_key) || vars.DEPLOY_KNOWN_HOSTS }}
         run: |
           [ -n "$DEPLOY_KNOWN_HOSTS" ] || { echo "::error::variable DEPLOY_KNOWN_HOSTS manquante"; exit 1; }
           install -m 700 -d ~/.ssh
