@@ -25,9 +25,15 @@
 #   SALES_PASSWORD_HASH (make user@password-hash of the project). Names and
 #   address in the variables SALES_FIRST_NAME, SALES_LAST_NAME, SALES_EMAIL
 #   (SALES_LOGIN, optional: first.last by default).
-# - the prospect: a single-use password, generated on the server and kept
-#   there; SuiteCRM asks for his own at the first login. Read on the server,
-#   to hand it over: sudo -u deploy bash /srv/suitecrm/<demo>/server.sh prospect
+# - the prospect: a single-use password; SuiteCRM asks for his own at the
+#   first login. From the suite-manager, only its hash (prospect_password_hash):
+#   the password was shown once to the salesperson and is kept nowhere.
+#   Without it, generated on the server and kept there, to read and hand over:
+#   sudo -u deploy bash /srv/suitecrm/<demo>/server.sh prospect
+#
+# The server: the environment's (DEPLOY_HOST), or the one chosen in the
+# suite-manager (server_host and server_host_key, also given to deploy.yml,
+# seed.yml and demo-delete.yml for the same demo).
 #
 # The logo: downloaded here (PNG, JPEG or GIF, 2 MB at most), checked, copied
 # to the server, where SuiteCRM checks it again and sets it.
@@ -69,8 +75,20 @@ on:
         description: Login of the prospect (empty, first.last)
         type: string
         default: ""
+      prospect_password_hash:
+        description: Hash of the prospect's single-use password, from the suite-manager (empty, generated on the server)
+        type: string
+        default: ""
       logo_url:
         description: Address of the client's logo, https (empty, none)
+        type: string
+        default: ""
+      server_host:
+        description: Server of a demo, from the suite-manager (empty, the environment's DEPLOY_HOST)
+        type: string
+        default: ""
+      server_host_key:
+        description: Its SSH public key, a known_hosts line without the host (with server_host)
         type: string
         default: ""
     secrets:
@@ -102,6 +120,7 @@ jobs:
       PROSPECT_LAST_NAME: ${{ inputs.prospect_last_name }}
       PROSPECT_EMAIL: ${{ inputs.prospect_email }}
       PROSPECT_LOGIN: ${{ inputs.prospect_login }}
+      PROSPECT_PASSWORD_HASH: ${{ inputs.prospect_password_hash }}
       LOGO_URL: ${{ inputs.logo_url }}
       SALES_FIRST_NAME: ${{ vars.SALES_FIRST_NAME }}
       SALES_LAST_NAME: ${{ vars.SALES_LAST_NAME }}
@@ -109,7 +128,9 @@ jobs:
       SALES_LOGIN: ${{ vars.SALES_LOGIN }}
       ENV_APP_SLUG: ${{ vars.APP_SLUG }}
       ENV_APP_HOST: ${{ vars.APP_HOST }}
-      DEPLOY_HOST: ${{ vars.DEPLOY_HOST }}
+      DEPLOY_HOST: ${{ inputs.server_host || vars.DEPLOY_HOST }}
+      SERVER_HOST: ${{ inputs.server_host }}
+      SERVER_HOST_KEY: ${{ inputs.server_host_key }}
       DEPLOY_USER: ${{ vars.DEPLOY_USER }}
     steps:
       - name: Check the settings
@@ -147,7 +168,19 @@ jobs:
             [[ ${!key} =~ ^([a-z0-9][a-z0-9._-]{1,59})?$ ]] \
               || error "$key invalide : « ${!key} » (minuscules, chiffres, point, tiret)"
           done
+          # bcrypt, as SuiteCRM stores it (scripts/user.php of the image checks it again).
+          [[ $PROSPECT_PASSWORD_HASH =~ ^(\$2[aby]\$[0-9]{2}\$[./A-Za-z0-9]{53})?$ ]] \
+            || error "prospect_password_hash : empreinte bcrypt attendue"
           [[ $LOGO_URL =~ ^(https://[^[:space:]]+)?$ ]] || error "logo_url : adresse https attendue"
+          # A server chosen in the suite-manager (demo only): its address and
+          # its public key, both or neither.
+          if [ -n "$SERVER_HOST$SERVER_HOST_KEY" ]; then
+            [ "$ENVIRONMENT" = demo ] || { echo "::error::server_host : environnement demo uniquement"; failed=1; }
+            [[ $SERVER_HOST =~ ^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$ ]] \
+              || { echo "::error::server_host invalide : « $SERVER_HOST »"; failed=1; }
+            [[ $SERVER_HOST_KEY =~ ^(ssh-ed25519|ecdsa-sha2-nistp(256|384|521)|ssh-rsa)\ [A-Za-z0-9+/]+={0,3}$ ]] \
+              || { echo "::error::server_host_key invalide (attendu : ssh-ed25519 AAAA…)"; failed=1; }
+          fi
           [ "$failed" = 0 ] || exit 1
 
           {
@@ -179,7 +212,7 @@ jobs:
       - name: Configure SSH
         env:
           DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
-          DEPLOY_KNOWN_HOSTS: ${{ vars.DEPLOY_KNOWN_HOSTS }}
+          DEPLOY_KNOWN_HOSTS: ${{ inputs.server_host_key != '' && format('{0} {1}', inputs.server_host, inputs.server_host_key) || vars.DEPLOY_KNOWN_HOSTS }}
         run: |
           [ -n "$DEPLOY_KNOWN_HOSTS" ] || { echo "::error::variable DEPLOY_KNOWN_HOSTS manquante"; exit 1; }
           install -m 700 -d ~/.ssh
@@ -203,11 +236,17 @@ jobs:
             "$SALES_LOGIN" "$SALES_FIRST_NAME" "$SALES_LAST_NAME" "$SALES_EMAIL" "$SALES_PASSWORD_HASH" \
             | ssh "$TARGET" "bash '$REMOTE_DIR/server.sh' user" | tee "$RUNNER_TEMP/sales"
 
+      # With a hash (the suite-manager), the password was shown once to the
+      # salesperson and exists nowhere else; without, it is generated on the
+      # server (server.sh prospect).
       - name: Create the prospect
         run: |
+          once=""
+          [ -z "$PROSPECT_PASSWORD_HASH" ] || once=1
           # shellcheck disable=SC2029 # expanded here on purpose: checked values
-          printf 'USER_NAME=%s\nUSER_FIRST_NAME=%s\nUSER_LAST_NAME=%s\nUSER_EMAIL=%s\n' \
+          printf 'USER_NAME=%s\nUSER_FIRST_NAME=%s\nUSER_LAST_NAME=%s\nUSER_EMAIL=%s\nUSER_PASSWORD_HASH=%s\nUSER_PASSWORD_ONCE=%s\n' \
             "$PROSPECT_LOGIN" "$PROSPECT_FIRST_NAME" "$PROSPECT_LAST_NAME" "$PROSPECT_EMAIL" \
+            "$PROSPECT_PASSWORD_HASH" "$once" \
             | ssh "$TARGET" "bash '$REMOTE_DIR/server.sh' user" | tee "$RUNNER_TEMP/prospect"
 
       - name: Set the logo
@@ -228,10 +267,14 @@ jobs:
               echo "| | Identifiant | Mot de passe |"
               echo "| --- | --- | --- |"
               echo "| Commercial | \`$(login "$RUNNER_TEMP/sales")\` | le sien, le même sur toutes les démos |"
-              echo "| Prospect | \`$(login "$RUNNER_TEMP/prospect")\` | à usage unique, à lire sur le serveur |"
-              echo ""
-              echo "Mot de passe du prospect, sur le serveur :"
-              echo "\`sudo -u $DEPLOY_USER bash $REMOTE_DIR/server.sh prospect\`"
+              if [ -n "$PROSPECT_PASSWORD_HASH" ]; then
+                echo "| Prospect | \`$(login "$RUNNER_TEMP/prospect")\` | à usage unique, affiché par le suite-manager |"
+              else
+                echo "| Prospect | \`$(login "$RUNNER_TEMP/prospect")\` | à usage unique, à lire sur le serveur |"
+                echo ""
+                echo "Mot de passe du prospect, sur le serveur :"
+                echo "\`sudo -u $DEPLOY_USER bash $REMOTE_DIR/server.sh prospect\`"
+              fi
               if [ -n "$EXTENSIONS" ]; then
                 echo ""
                 echo "Extensions : \`$EXTENSIONS\`"

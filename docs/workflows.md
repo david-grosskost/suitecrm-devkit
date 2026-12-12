@@ -106,6 +106,13 @@ domaine de l'`APP_HOST` de l'environnement `demo`. Le même nom, passé en entr�
 retrouver la même démo à `deploy.yml`, `seed.yml`, `demo-configure.yml` et
 `demo-delete.yml` ; une seule opération à la fois par démo.
 
+Le serveur est celui de l'environnement (`DEPLOY_HOST`), sauf si le suite-manager en choisit
+un autre : les entrées `server_host` (son adresse) et `server_host_key` (sa clé publique SSH,
+une ligne de `known_hosts` sans l'adresse) remplacent alors `DEPLOY_HOST` et
+`DEPLOY_KNOWN_HOSTS`. Les mêmes, passées aux quatre workflows, font retrouver la démo sur son
+serveur. L'adresse de la démo pointe vers ce serveur par l'API OVH (secrets `OVH_*`, voir
+`deploy/dns.sh`).
+
 Le workflow « Créer une démo » du projet les enchaîne :
 
 1. `deploy.yml` avec `demo` : déploie la version demandée, la dernière publiée sans elle ;
@@ -120,9 +127,11 @@ Les deux administrateurs :
   secret `SALES_PASSWORD_HASH` (`make user@password-hash` du projet). Nom et adresse dans les
   variables `SALES_FIRST_NAME`, `SALES_LAST_NAME`, `SALES_EMAIL` (`SALES_LOGIN` en option :
   `prenom.nom` par défaut) ;
-- **le prospect** : un mot de passe à usage unique, généré sur le serveur et gardé dans le
-  `.env.local` de la démo ; SuiteCRM lui demande le sien à la première connexion. Pour le lui
-  transmettre, sur le serveur :
+- **le prospect** : un mot de passe à usage unique ; SuiteCRM lui demande le sien à la
+  première connexion. Depuis le suite-manager, seule son empreinte arrive
+  (`prospect_password_hash`) : le mot de passe a été affiché une fois au commercial et n'est
+  gardé nulle part. Sans empreinte, il est généré sur le serveur et gardé dans le `.env.local`
+  de la démo ; pour le transmettre, sur le serveur :
 
   ```bash
   sudo -u deploy bash /srv/suitecrm/demo-cyclo-simon/server.sh prospect

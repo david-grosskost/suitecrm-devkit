@@ -27,10 +27,13 @@
 # user:     creates or updates an administrator (scripts/user.php of the
 #           image), from KEY=value lines read on stdin, so that nothing shows
 #           in a command line: USER_FIRST_NAME, USER_LAST_NAME, USER_EMAIL,
-#           USER_NAME (optional), USER_PASSWORD_HASH (optional). With the hash,
-#           the password of its holder (the salesperson, the same on every
-#           demo). Without, the prospect: a single-use password generated here,
-#           kept in .env.local (PROSPECT_LOGIN, PROSPECT_PASSWORD), never printed.
+#           USER_NAME (optional), USER_PASSWORD_HASH (optional),
+#           USER_PASSWORD_ONCE (optional). With the hash, the password of its
+#           holder (the salesperson, the same on every demo); with the hash and
+#           USER_PASSWORD_ONCE=1, the prospect's single-use password, shown once
+#           by the suite-manager and kept nowhere. Without the hash, the
+#           prospect: a single-use password generated here, kept in .env.local
+#           (PROSPECT_LOGIN, PROSPECT_PASSWORD), never printed.
 # prospect: prints the login and single-use password of the prospect, to hand
 #           over; once the prospect has chosen his own, forgets it.
 # logo:     sets the logo of the instance (scripts/logo.php of the image) from
@@ -86,6 +89,9 @@ SEED_MAX_COUNT=1500
 # Written in place of a single-use admin password, once replaced: neither
 # empty nor change-me, so never generated again.
 ADMIN_PASSWORD_REPLACED="replaced-at-first-login"
+# Written in place of the prospect's single-use password when only its hash
+# came (the suite-manager showed it once): it is kept nowhere.
+PROSPECT_PASSWORD_ELSEWHERE="shown-by-the-suite-manager"
 # Scripts of the image (suitecrm-core 0.29.0 and later for user.php and logo.php).
 IMAGE_SCRIPTS="/usr/local/share/suitecrm"
 
@@ -315,10 +321,10 @@ user () {
 
   # Only these keys, read from stdin: names, address and hash never appear in
   # a command line (ps, logs).
-  USER_NAME="" USER_FIRST_NAME="" USER_LAST_NAME="" USER_EMAIL="" USER_PASSWORD_HASH=""
+  USER_NAME="" USER_FIRST_NAME="" USER_LAST_NAME="" USER_EMAIL="" USER_PASSWORD_HASH="" USER_PASSWORD_ONCE=""
   while IFS='=' read -r key value || [ -n "$key" ]; do
     case "$key" in
-      USER_NAME|USER_FIRST_NAME|USER_LAST_NAME|USER_EMAIL|USER_PASSWORD_HASH) printf -v "$key" '%s' "$value" ;;
+      USER_NAME|USER_FIRST_NAME|USER_LAST_NAME|USER_EMAIL|USER_PASSWORD_HASH|USER_PASSWORD_ONCE) printf -v "$key" '%s' "$value" ;;
       '') ;;
       *) die "user : clé inconnue « $key »" ;;
     esac
@@ -328,6 +334,8 @@ user () {
     # The prospect: a password that opens one session, then SuiteCRM asks
     # for his own.
     USER_PASSWORD="$(openssl rand -hex 9)"
+    once=1
+  elif [ "$USER_PASSWORD_ONCE" = 1 ]; then
     once=1
   fi
   export USER_NAME USER_FIRST_NAME USER_LAST_NAME USER_EMAIL USER_PASSWORD_HASH USER_PASSWORD
@@ -343,8 +351,13 @@ user () {
     login="$(printf '%s\n' "$output" | sed -n 's/^ *Administrateur \([a-z0-9._-]*\) .*/\1/p' | tail -n 1)"
     [ -n "$login" ] || die "user : identifiant introuvable dans la sortie de user.php"
     set_env_value "$LOCAL_ENV_FILE" PROSPECT_LOGIN "$login"
-    set_env_value "$LOCAL_ENV_FILE" PROSPECT_PASSWORD "$USER_PASSWORD"
-    info "Mot de passe à usage unique de $login gardé dans $LOCAL_ENV_FILE (server.sh prospect)."
+    if [ -n "$USER_PASSWORD" ]; then
+      set_env_value "$LOCAL_ENV_FILE" PROSPECT_PASSWORD "$USER_PASSWORD"
+      info "Mot de passe à usage unique de $login gardé dans $LOCAL_ENV_FILE (server.sh prospect)."
+    else
+      set_env_value "$LOCAL_ENV_FILE" PROSPECT_PASSWORD "$PROSPECT_PASSWORD_ELSEWHERE"
+      info "Mot de passe à usage unique de $login : affiché par le suite-manager, gardé nulle part."
+    fi
   fi
 }
 
@@ -369,6 +382,8 @@ prospect () {
   info "Identifiant : $login"
   if [ "$password" = "$ADMIN_PASSWORD_REPLACED" ]; then
     info "Mot de passe : déjà choisi par le prospect (le premier n'ouvre plus rien)."
+  elif [ "$password" = "$PROSPECT_PASSWORD_ELSEWHERE" ]; then
+    info "Mot de passe à usage unique : affiché une seule fois par le suite-manager, gardé nulle part."
   else
     info "Mot de passe à usage unique : $password"
   fi
