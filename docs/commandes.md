@@ -79,6 +79,18 @@ dans le Mailpit local. Dès que le problème est compris : `make app@uninstall`.
 Les données de démo sont celles de l'image de suitecrm-core et de ses extensions
 (`database/README.md` du core).
 
+### Parcourir la base : phpMyAdmin
+
+Chaque instance a son phpMyAdmin, qui ne voit que sa base : `https://db-<adresse>`
+(`https://db-suitecrm-core.dev.localhost` en local, `https://db-demo-core.david-grosskost.fr`
+pour la démo du core). On s'y connecte avec `DB_USER` et `DB_PASSWORD` du `.env.local` de
+l'instance ; `root` est refusé, la session se ferme après une heure sans activité. Sur un
+serveur :
+
+```bash
+sudo grep -E '^DB_(USER|PASSWORD)=' /srv/suitecrm/<instance>/.env.local
+```
+
 Exemple, avant un essai risqué :
 
 ```bash

@@ -221,7 +221,8 @@ jobs:
       # The address follows the instance's server, with one minute of life:
       # explicit, it wins over the zone's wildcard (an instance may live on any
       # server), and a failover is seen within a minute. The inbox of a demo
-      # or a staging (mail-<address>) too. Skipped without the OVH key.
+      # or a staging (mail-<address>) and its phpMyAdmin (db-<address>) too.
+      # Skipped without the OVH key.
       - name: Point the address to ${{ inputs.server_host || vars.DEPLOY_HOST }}
         env:
           OVH_APPLICATION_KEY: ${{ secrets.OVH_APPLICATION_KEY }}
@@ -233,6 +234,8 @@ jobs:
           [ -n "$ip" ] || { echo "::error::adresse IP de $DEPLOY_HOST introuvable"; exit 1; }
           dns=vendor/david-grosskost/suitecrm-devkit/deploy/dns.sh
           bash "$dns" point "$APP_HOST" "$ip"
+          # phpMyAdmin of every instance (db-<address>, compose.yaml).
+          bash "$dns" point "db-$APP_HOST" "$ip"
           if [ "$APP_ENV" = demo ]; then
             bash "$dns" point "mail-$APP_HOST" "$ip"
           fi

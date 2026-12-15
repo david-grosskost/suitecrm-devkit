@@ -1,5 +1,6 @@
 # A SuiteCRM instance (suitecrm-core, or a client project built on its image):
-# app served through the reverse proxy, schedulers, private MariaDB.
+# app served through the reverse proxy, schedulers, private MariaDB and its
+# phpMyAdmin.
 # Shared by every project through the devkit (instance/): a project may keep
 # its own compose.yaml at its root, which then wins (lib.sh, instance_file).
 # Each container has a memory limit: an instance that runs away is held to it
@@ -80,6 +81,56 @@ services:
       interval: 10s
       timeout: 5s
       retries: 5
+
+  # phpMyAdmin for this instance's database only, on https://db-<APP_HOST>
+  # (db-<APP_SLUG>.dev.localhost in local). Sign in with DB_USER and
+  # DB_PASSWORD of .env.local; root is refused. It stays in the instance's
+  # private network: it cannot reach another instance's database.
+  phpmyadmin:
+    image: phpmyadmin:5.2.3-apache
+    container_name: ${APP_SLUG}-phpmyadmin
+    mem_limit: ${PHPMYADMIN_MEMORY_LIMIT:-128m}
+    restart: unless-stopped
+    depends_on:
+      - db
+    environment:
+      PMA_HOST: db
+      PMA_ABSOLUTE_URI: https://db-${APP_HOST}/
+      # Largest file accepted by Import (a SuiteCRM dump can be big).
+      UPLOAD_LIMIT: ${PHPMYADMIN_UPLOAD_LIMIT:-256M}
+      HIDE_PHP_VERSION: "true"
+    configs:
+      - source: phpmyadmin
+        target: /etc/phpmyadmin/config.user.inc.php
+    networks:
+      - proxy
+      - default
+    labels:
+      - traefik.enable=true
+      - traefik.docker.network=proxy
+      - traefik.http.routers.${APP_SLUG}-db.rule=Host(`db-${APP_HOST}`)
+      - traefik.http.routers.${APP_SLUG}-db.entrypoints=websecure
+      - traefik.http.services.${APP_SLUG}-db.loadbalancer.server.port=80
+
+# Settings added to phpMyAdmin's (https://docs.phpmyadmin.net/en/latest/config.html).
+# $$ is a literal $ for Compose.
+configs:
+  phpmyadmin:
+    content: |
+      <?php
+      // Interface in French.
+      $$cfg['DefaultLang'] = 'fr';
+      $$cfg['Lang'] = 'fr';
+      // Signed out after one hour without activity.
+      $$cfg['LoginCookieValidity'] = 3600;
+      $$cfg['LoginCookieStore'] = 0;
+      // No server or PHP details, no version check (Dependabot proposes them).
+      $$cfg['ShowServerInfo'] = false;
+      $$cfg['ShowPhpInfo'] = false;
+      $$cfg['VersionCheck'] = false;
+      // The instance's user (DB_USER) is enough to read and fix its data.
+      $$cfg['Servers'][1]['AllowRoot'] = false;
+      $$cfg['Servers'][1]['AllowNoPassword'] = false;
 
 volumes:
   app:

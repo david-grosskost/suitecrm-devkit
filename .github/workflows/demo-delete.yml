@@ -165,6 +165,7 @@ jobs:
           dns=vendor/david-grosskost/suitecrm-devkit/deploy/dns.sh
           bash "$dns" delete "$APP_HOST" "$ip"
           bash "$dns" delete "mail-$APP_HOST" "$ip"
+          bash "$dns" delete "db-$APP_HOST" "$ip"
 
       - name: Summary
         if: always()
