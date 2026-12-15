@@ -83,7 +83,8 @@ Les données de démo sont celles de l'image de suitecrm-core et de ses extensio
 
 Chaque instance a son phpMyAdmin, qui ne voit que sa base : `https://db-<adresse>`
 (`https://db-suitecrm-core.dev.localhost` en local, `https://db-demo-core.david-grosskost.fr`
-pour la démo du core). On s'y connecte avec `DB_USER` et `DB_PASSWORD` du `.env.local` de
+pour la démo du core). **En local**, il s'ouvre directement sur la base, sans page de
+connexion : seule la machine elle-même peut le joindre. Sur un serveur, on s'y connecte avec `DB_USER` et `DB_PASSWORD` du `.env.local` de
 l'instance ; `root` est refusé, la session se ferme après une heure sans activité. Sur un
 serveur :
 
