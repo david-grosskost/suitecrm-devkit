@@ -159,6 +159,9 @@ read_env_file () {
 #
 # @param string $@ docker compose arguments
 compose () {
+  # Network shared by the bases and db-manager (instance compose.yaml).
+  docker network inspect databases >/dev/null 2>&1 \
+    || docker network create databases >/dev/null
   docker compose --env-file .env --env-file "$LOCAL_ENV_FILE" \
     -f compose.yaml -f "compose.$APP_ENV.yaml" "$@"
 }

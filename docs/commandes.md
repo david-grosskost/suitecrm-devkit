@@ -79,6 +79,13 @@ dans le Mailpit local. Dès que le problème est compris : `make app@uninstall`.
 Les données de démo sont celles de l'image de suitecrm-core et de ses extensions
 (`database/README.md` du core).
 
+Pour parcourir la base dans phpMyAdmin : le dépôt
+[db-manager](https://github.com/david-grosskost/db-manager), en local comme sur un
+serveur. La base de chaque instance rejoint le réseau Docker `databases` (créé au besoin
+par les commandes), où db-manager la trouve sous le nom `<slug>-db` ; identifiant et mot
+de passe : `DB_USER` et `DB_PASSWORD` du `.env.local`. Les applications, elles, ne
+rejoignent pas ce réseau : une instance ne voit toujours pas la base d'une autre.
+
 Exemple, avant un essai risqué :
 
 ```bash

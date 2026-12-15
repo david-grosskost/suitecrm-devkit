@@ -136,6 +136,7 @@ instance_file () {
 # @param string $@ docker compose arguments
 compose () {
   local args=(--project-directory . --env-file "$ENV_FILE") overlay
+  ensure_databases_network
   if [ -f "$LOCAL_ENV_FILE" ]; then args+=(--env-file "$LOCAL_ENV_FILE"); fi
   args+=(-f "$(instance_file compose.yaml)")
   overlay="$(instance_file "compose.$APP_ENV.yaml")"
@@ -188,6 +189,12 @@ traefik_ip () {
   { docker network inspect "$NETWORK" \
       -f '{{range .Containers}}{{.Name}} {{.IPv4Address}}{{"\n"}}{{end}}' 2>/dev/null || true; } \
     | awk '/traefik/ { sub(/\/.*/, "", $2); print $2; exit }'
+}
+
+# Creates the network shared by the bases and db-manager when missing.
+ensure_databases_network () {
+  docker network inspect databases >/dev/null 2>&1 \
+    || run docker network create databases >/dev/null
 }
 
 # @return 0 if the reverse proxy's shared network exists

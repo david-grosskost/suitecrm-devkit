@@ -75,6 +75,12 @@ services:
       MARIADB_ROOT_PASSWORD: ${DB_ROOT_PASSWORD}
     volumes:
       - db:/var/lib/mysql
+    # databases: shared with db-manager (phpMyAdmin), which reaches each base
+    # as <APP_SLUG>-db. Only the bases join it, never the apps: an instance
+    # still cannot reach another one.
+    networks:
+      - default
+      - databases
     healthcheck:
       test: ["CMD", "healthcheck.sh", "--connect", "--innodb_initialized"]
       interval: 10s
@@ -88,4 +94,8 @@ volumes:
 networks:
   proxy:
     name: proxy
+    external: true
+  # Created when missing by the compose helpers (make, server.sh).
+  databases:
+    name: databases
     external: true
