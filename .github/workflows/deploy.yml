@@ -132,6 +132,15 @@ jobs:
       # Public key of the suite-manager: phpMyAdmin opens a session from a link
       # it signed (compose.yaml, signon.php). Not a secret. Optional.
       SUITE_MANAGER_PUBLIC_KEY: ${{ vars.SUITE_MANAGER_PUBLIC_KEY }}
+      # Mail server of a production (environment production): applied to
+      # SuiteCRM's system account at each start (scripts/smtp.php of the core).
+      # Optional: without SMTP_HOST, the administrator sets it in SuiteCRM.
+      SMTP_HOST: ${{ vars.SMTP_HOST }}
+      SMTP_PORT: ${{ vars.SMTP_PORT }}
+      SMTP_SECURITY: ${{ vars.SMTP_SECURITY }}
+      SMTP_USER: ${{ vars.SMTP_USER }}
+      SMTP_FROM_ADDRESS: ${{ vars.SMTP_FROM_ADDRESS }}
+      SMTP_FROM_NAME: ${{ vars.SMTP_FROM_NAME }}
       GH_TOKEN: ${{ github.token }}
     steps:
       - name: Check the settings
@@ -287,16 +296,35 @@ jobs:
 
       - name: Deploy ${{ env.APP_VERSION }} to https://${{ env.APP_HOST }}
         id: deploy
+        env:
+          SMTP_PASSWORD: ${{ secrets.SMTP_PASSWORD }}
         run: |
           key="$SUITE_MANAGER_PUBLIC_KEY"
           if [ -n "$key" ] && ! [[ $key =~ ^[A-Za-z0-9+/]{43}=$ ]]; then
             echo "::error::SUITE_MANAGER_PUBLIC_KEY invalide (attendu : clé publique Ed25519 en base64, 44 caractères)"
             exit 1
           fi
+          # The mail server of a production: checked here, then sent with its
+          # password on standard input (never on a command line, never in a
+          # log), one KEY=base64(value) line each.
+          smtp=""
+          if [ "$APP_ENV" = prod ] && [ -n "$SMTP_HOST" ]; then
+            SMTP_PORT="${SMTP_PORT:-587}" SMTP_SECURITY="${SMTP_SECURITY:-tls}"
+            failed=0
+            [[ $SMTP_HOST =~ ^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$ ]] || { echo "::error::SMTP_HOST invalide : « $SMTP_HOST »"; failed=1; }
+            [[ $SMTP_PORT =~ ^[0-9]{2,5}$ ]] || { echo "::error::SMTP_PORT invalide : « $SMTP_PORT »"; failed=1; }
+            [[ $SMTP_SECURITY =~ ^(tls|ssl|none)$ ]] || { echo "::error::SMTP_SECURITY invalide (tls, ssl ou none) : « $SMTP_SECURITY »"; failed=1; }
+            [[ $SMTP_FROM_ADDRESS =~ ^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+$ ]] || { echo "::error::SMTP_FROM_ADDRESS invalide ou manquant"; failed=1; }
+            if [ -n "$SMTP_USER" ] && [ -z "$SMTP_PASSWORD" ]; then echo "::error::secret SMTP_PASSWORD manquant (environnement production)"; failed=1; fi
+            [ "$failed" = 0 ] || exit 1
+            for name in SMTP_HOST SMTP_PORT SMTP_SECURITY SMTP_USER SMTP_PASSWORD SMTP_FROM_ADDRESS SMTP_FROM_NAME; do
+              smtp+="$name=$(printf '%s' "${!name}" | base64 -w0)"$'\n'
+            done
+          fi
           # shellcheck disable=SC2029 # expanded here on purpose: checked values
-          ssh "$TARGET" "APP_ENV='$APP_ENV' APP_SLUG='$APP_SLUG' APP_HOST='$APP_HOST' \
+          printf '%s' "$smtp" | ssh "$TARGET" "APP_ENV='$APP_ENV' APP_SLUG='$APP_SLUG' APP_HOST='$APP_HOST' \
             APP_VERSION='$APP_VERSION' PHPMYADMIN_SIGNON_KEY='$key' \
-            MAILPIT_PASSWORD_HASH='$MAILPIT_PASSWORD_HASH' \
+            MAILPIT_PASSWORD_HASH='$MAILPIT_PASSWORD_HASH' SMTP_SETTINGS='${smtp:+stdin}' \
             bash '$REMOTE_DIR/server.sh' deploy"
 
       # Without the admin credentials, which stay on the server: checks that
