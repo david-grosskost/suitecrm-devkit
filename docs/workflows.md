@@ -110,6 +110,21 @@ secret `DEPLOY_SSH_KEY` et les variables `DEPLOY_HOST`, `DEPLOY_USER`, `DEPLOY_K
 déploiement, pour ouvrir le phpMyAdmin de l'instance depuis le suite-manager
 ([commandes](commandes.md#parcourir-la-base--phpmyadmin)).
 
+### Les e-mails d'une prod
+
+Une démo ou un staging n'envoie aucun e-mail (Mailpit). Une prod envoie par le serveur
+d'envoi du client, réglé dans l'environnement GitHub `production` : variables `SMTP_HOST`,
+`SMTP_PORT` (587 par défaut), `SMTP_SECURITY` (`tls` par défaut, `ssl` ou `none`),
+`SMTP_USER`, `SMTP_FROM_ADDRESS`, `SMTP_FROM_NAME`, et le secret `SMTP_PASSWORD`. Chaque
+déploiement les vérifie et les écrit dans le `.env.local` de la prod (le mot de passe passe
+par l'entrée standard, jamais par une ligne de commande, et reste en base64) ; SuiteCRM les
+applique à son compte d'envoi « système » et à l'expéditeur des notifications à chaque
+démarrage (`scripts/smtp.php` du core). Les comptes d'envoi des utilisateurs et les boîtes
+de réception ne sont pas touchés. Sans `SMTP_HOST`, rien n'est appliqué : l'administrateur
+règle l'envoi dans SuiteCRM (Administration › Paramètres e-mails), et le bouton « Envoyer
+un e-mail de test » de cet écran vérifie le réglage. Le pare-feu des serveurs ne laisse
+sortir les e-mails que des prods (réseau `smtp-out`, dépôt server).
+
 ### L'adresse de l'instance (DNS)
 
 À chaque déploiement, l'adresse de l'instance est pointée vers son serveur, chez OVH, avec
@@ -168,6 +183,8 @@ Les deux administrateurs :
   sudo -u deploy bash /srv/suitecrm/demo-cyclo-simon/server.sh prospect
   ```
 
+  Une fois qu'il a choisi le sien, la commande le dit et oublie le premier.
+
 La boîte des e-mails de la démo (Mailpit, `https://mail-<adresse>`), identifiant `demo` :
 depuis le suite-manager, son mot de passe est choisi par lui et seule son empreinte bcrypt
 arrive (entrée `mailpit_password_hash` de `deploy.yml`) ; le suite-manager le garde chiffré
@@ -175,8 +192,6 @@ pour le redonner au commercial et au prospect. Sans empreinte, le mot de passe e
 `MAILPIT_PASSWORD` du `.env.local` (généré au premier déploiement). Sur le serveur, Mailpit
 ne lit que des empreintes, dans `mailpit.auth` (écrit par `server.sh`, gardé d'un
 déploiement à l'autre).
-
-  Une fois qu'il a choisi le sien, la commande le dit et oublie le premier.
 
 Le logo est une adresse https (PNG, JPEG ou GIF, 2 Mo au plus) : le workflow le télécharge
 et le vérifie avant de toucher au serveur, SuiteCRM le vérifie de nouveau et le pose.

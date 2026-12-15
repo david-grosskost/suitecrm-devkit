@@ -22,6 +22,15 @@ services:
       # The admin password of .env.local opens one session only: SuiteCRM asks
       # for a new one at the first login (scripts/post-install.php).
       ADMIN_PASSWORD_ONCE: "1"
+      # The mail server, applied to SuiteCRM's system account at each start
+      # (scripts/smtp.php of the core); empty: set in SuiteCRM by the admin.
+      SMTP_HOST: ${SMTP_HOST:-}
+      SMTP_PORT: ${SMTP_PORT:-587}
+      SMTP_SECURITY: ${SMTP_SECURITY:-tls}
+      SMTP_USER: ${SMTP_USER:-}
+      SMTP_PASSWORD_B64: ${SMTP_PASSWORD_B64:-}
+      SMTP_FROM_ADDRESS: ${SMTP_FROM_ADDRESS:-}
+      SMTP_FROM_NAME: ${SMTP_FROM_NAME:-}
     networks:
       smtp-out:
         # The default route, hence the SMTP connections, take this network's

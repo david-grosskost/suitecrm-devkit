@@ -210,6 +210,27 @@ deploy () {
   for key in APP_ENV APP_SLUG APP_HOST; do
     set_env_value "$LOCAL_ENV_FILE" "$key" "${!key}"
   done
+  # Mail server of a production, from the deployment (deploy.yml): one
+  # KEY=base64(value) line each on standard input, written to .env.local and
+  # applied by SuiteCRM at each start (scripts/smtp.php of the core). The
+  # password stays in base64, so that no character of it is read by Docker
+  # Compose. Without them (no SMTP_HOST in GitHub): unchanged.
+  if [ "$APP_ENV" = prod ] && [ "${SMTP_SETTINGS:-}" = stdin ]; then
+    local line value
+    while IFS= read -r line; do
+      key="${line%%=*}" value="$(printf '%s' "${line#*=}" | base64 -d)"
+      case "$key" in
+        SMTP_PASSWORD) set_env_value "$LOCAL_ENV_FILE" SMTP_PASSWORD_B64 "${line#*=}" ;;
+        SMTP_HOST|SMTP_PORT|SMTP_SECURITY|SMTP_USER|SMTP_FROM_ADDRESS|SMTP_FROM_NAME)
+          if [[ $value == *'$'* || $value == *$'\n'* ]]; then
+            die "$key : caractère refusé (\$ ou retour à la ligne)"
+          fi
+          set_env_value "$LOCAL_ENV_FILE" "$key" "$value" ;;
+      esac
+    done
+    info "Serveur d'envoi des e-mails : $(env_value "$LOCAL_ENV_FILE" SMTP_HOST):$(env_value "$LOCAL_ENV_FILE" SMTP_PORT), expéditeur $(env_value "$LOCAL_ENV_FILE" SMTP_FROM_ADDRESS)."
+  fi
+
   # Public key of the suite-manager (phpMyAdmin sign-in), when the project has one.
   if [ -n "${PHPMYADMIN_SIGNON_KEY:-}" ]; then
     set_env_value "$LOCAL_ENV_FILE" PHPMYADMIN_SIGNON_KEY "$PHPMYADMIN_SIGNON_KEY"
