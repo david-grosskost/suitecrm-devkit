@@ -79,6 +79,36 @@ dans le Mailpit local. Dès que le problème est compris : `make app@uninstall`.
 Les données de démo sont celles de l'image de suitecrm-core et de ses extensions
 (`database/README.md` du core).
 
+### Parcourir la base : phpMyAdmin
+
+Chaque instance a son phpMyAdmin, qui ne voit que sa base : `https://db-<adresse>`
+(`https://db-suitecrm-core.dev.localhost` en local, `https://db-demo-core.david-grosskost.fr`
+pour la démo du core). **En local**, il s'ouvre directement sur la base, sans page de
+connexion : seule la machine elle-même peut le joindre. Sur un serveur, on s'y connecte avec `DB_USER` et `DB_PASSWORD` du `.env.local` de
+l'instance ; `root` est refusé, la session se ferme après une heure sans activité. Sur un
+serveur :
+
+```bash
+sudo grep -E '^DB_(USER|PASSWORD)=' /srv/suitecrm/<instance>/.env.local
+```
+
+**Depuis le suite-manager** : quand l'instance connaît sa clé publique
+(`PHPMYADMIN_SIGNON_KEY` du `.env.local`, posée par le déploiement depuis la variable
+GitHub `SUITE_MANAGER_PUBLIC_KEY`), il n'y a plus de page de connexion. Le bouton « Ouvrir
+la base » du suite-manager donne un lien signé, valable 2 minutes au plus et une seule
+fois ; phpMyAdmin (`signon.php`) vérifie la signature et ouvre la session avec
+l'utilisateur et le mot de passe de la base, lus sur place : ils ne quittent jamais le
+serveur. Chaque ouverture est écrite dans les journaux du conteneur
+(`docker logs <instance>-phpmyadmin`).
+
+Jeton : `base64url(charge) "." base64url(signature)`, la signature Ed25519 portant sur les
+octets de la charge, un JSON `{"instance": "<APP_SLUG>", "user": "<qui>", "exp": <heure
+Unix>, "jti": "<identifiant aléatoire, 16 à 64 caractères [A-Za-z0-9_-]>"}`. Lien :
+`https://db-<adresse>/signon.php?token=<jeton>`.
+
+Secours, si le suite-manager est en panne : `PHPMYADMIN_LOGIN=form` dans le `.env.local`,
+puis redémarrer l'instance ; la page de connexion revient. Retirer la ligne ensuite.
+
 Exemple, avant un essai risqué :
 
 ```bash

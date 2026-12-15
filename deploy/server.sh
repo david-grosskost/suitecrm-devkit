@@ -188,6 +188,10 @@ deploy () {
   for key in APP_ENV APP_SLUG APP_HOST; do
     set_env_value "$LOCAL_ENV_FILE" "$key" "${!key}"
   done
+  # Public key of the suite-manager (phpMyAdmin sign-in), when the project has one.
+  if [ -n "${PHPMYADMIN_SIGNON_KEY:-}" ]; then
+    set_env_value "$LOCAL_ENV_FILE" PHPMYADMIN_SIGNON_KEY "$PHPMYADMIN_SIGNON_KEY"
+  fi
 
   current="$(env_value "$LOCAL_ENV_FILE" APP_VERSION)"
   if [ -n "$current" ] && [ "$current" != "$APP_VERSION" ]; then

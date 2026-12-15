@@ -78,13 +78,17 @@ Réglages attendus : environnement GitHub (`demo`, `staging` ou `production`, av
 obligatoire pour la production) portant `APP_SLUG` et `APP_HOST` ; au niveau du dépôt, le
 secret `DEPLOY_SSH_KEY` et les variables `DEPLOY_HOST`, `DEPLOY_USER`, `DEPLOY_KNOWN_HOSTS`.
 `DEPLOY_HOST` peut aussi être posé dans un environnement : il l'emporte sur celui du dépôt
-(ex. un staging sur un autre serveur que la prod).
+(ex. un staging sur un autre serveur que la prod). Facultative : la variable `SUITE_MANAGER_PUBLIC_KEY`
+(clé publique du suite-manager, pas un secret), copiée dans le `.env.local` à chaque
+déploiement, pour ouvrir le phpMyAdmin de l'instance depuis le suite-manager
+([commandes](commandes.md#parcourir-la-base--phpmyadmin)).
 
 ### L'adresse de l'instance (DNS)
 
 À chaque déploiement, l'adresse de l'instance est pointée vers son serveur, chez OVH, avec
-une durée de vie d'une minute (`deploy/dns.sh`) ; pour une démo ou un staging, l'adresse de
-son Mailpit (`mail-<adresse>`) aussi. Une entrée explicite l'emporte sur l'entrée générique
+une durée de vie d'une minute (`deploy/dns.sh`), avec celle de son phpMyAdmin
+(`db-<adresse>`) ; pour une démo ou un staging, l'adresse de son Mailpit (`mail-<adresse>`)
+aussi. Une entrée explicite l'emporte sur l'entrée générique
 de la zone (`*.david-grosskost.fr`) : une instance peut vivre sur n'importe quel serveur,
 sans rien régler à la main, et une bascule de secours se voit en une minute.
 `demo-delete.yml` retire les adresses de l'instance qu'il supprime (seulement si elles
