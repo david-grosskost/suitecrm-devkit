@@ -91,6 +91,23 @@ serveur :
 sudo grep -E '^DB_(USER|PASSWORD)=' /srv/suitecrm/<instance>/.env.local
 ```
 
+**Depuis le suite-manager** : quand l'instance connaît sa clé publique
+(`PHPMYADMIN_SIGNON_KEY` du `.env.local`, posée par le déploiement depuis la variable
+GitHub `SUITE_MANAGER_PUBLIC_KEY`), il n'y a plus de page de connexion. Le bouton « Ouvrir
+la base » du suite-manager donne un lien signé, valable 2 minutes au plus et une seule
+fois ; phpMyAdmin (`signon.php`) vérifie la signature et ouvre la session avec
+l'utilisateur et le mot de passe de la base, lus sur place : ils ne quittent jamais le
+serveur. Chaque ouverture est écrite dans les journaux du conteneur
+(`docker logs <instance>-phpmyadmin`).
+
+Jeton : `base64url(charge) "." base64url(signature)`, la signature Ed25519 portant sur les
+octets de la charge, un JSON `{"instance": "<APP_SLUG>", "user": "<qui>", "exp": <heure
+Unix>, "jti": "<identifiant aléatoire, 16 à 64 caractères [A-Za-z0-9_-]>"}`. Lien :
+`https://db-<adresse>/signon.php?token=<jeton>`.
+
+Secours, si le suite-manager est en panne : `PHPMYADMIN_LOGIN=form` dans le `.env.local`,
+puis redémarrer l'instance ; la page de connexion revient. Retirer la ligne ensuite.
+
 Exemple, avant un essai risqué :
 
 ```bash

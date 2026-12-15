@@ -124,6 +124,9 @@ jobs:
       SERVER_HOST: ${{ inputs.server_host }}
       SERVER_HOST_KEY: ${{ inputs.server_host_key }}
       DEPLOY_USER: ${{ vars.DEPLOY_USER }}
+      # Public key of the suite-manager: phpMyAdmin opens a session from a link
+      # it signed (compose.yaml, signon.php). Not a secret. Optional.
+      SUITE_MANAGER_PUBLIC_KEY: ${{ vars.SUITE_MANAGER_PUBLIC_KEY }}
       GH_TOKEN: ${{ github.token }}
     steps:
       - name: Check the settings
@@ -274,9 +277,15 @@ jobs:
       - name: Deploy ${{ env.APP_VERSION }} to https://${{ env.APP_HOST }}
         id: deploy
         run: |
+          key="$SUITE_MANAGER_PUBLIC_KEY"
+          if [ -n "$key" ] && ! [[ $key =~ ^[A-Za-z0-9+/]{43}=$ ]]; then
+            echo "::error::SUITE_MANAGER_PUBLIC_KEY invalide (attendu : clé publique Ed25519 en base64, 44 caractères)"
+            exit 1
+          fi
           # shellcheck disable=SC2029 # expanded here on purpose: checked values
           ssh "$TARGET" "APP_ENV='$APP_ENV' APP_SLUG='$APP_SLUG' APP_HOST='$APP_HOST' \
-            APP_VERSION='$APP_VERSION' bash '$REMOTE_DIR/server.sh' deploy"
+            APP_VERSION='$APP_VERSION' PHPMYADMIN_SIGNON_KEY='$key' \
+            bash '$REMOTE_DIR/server.sh' deploy"
 
       # Without the admin credentials, which stay on the server: checks that
       # the instance answers on its public URL and shows its login page.

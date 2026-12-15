@@ -99,9 +99,20 @@ services:
       # Largest file accepted by Import (a SuiteCRM dump can be big).
       UPLOAD_LIMIT: ${PHPMYADMIN_UPLOAD_LIMIT:-256M}
       HIDE_PHP_VERSION: "true"
+      # Sign-in from the suite-manager (signon.php): a link it signs, checked
+      # with its public key; the database's user and password are read here,
+      # they never leave the server. Without the key, or with
+      # PHPMYADMIN_LOGIN=form (emergency, in .env.local): the usual login page.
+      PHPMYADMIN_SIGNON_KEY: ${PHPMYADMIN_SIGNON_KEY:-}
+      PHPMYADMIN_LOGIN: ${PHPMYADMIN_LOGIN:-signon}
+      SIGNON_INSTANCE: ${APP_SLUG}
+      SIGNON_DB_USER: ${DB_USER}
+      SIGNON_DB_PASSWORD: ${DB_PASSWORD}
     configs:
       - source: phpmyadmin
         target: /etc/phpmyadmin/config.user.inc.php
+      - source: phpmyadmin-signon
+        target: /var/www/html/signon.php
     networks:
       - proxy
       - default
@@ -131,6 +142,97 @@ configs:
       // The instance's user (DB_USER) is enough to read and fix its data.
       $$cfg['Servers'][1]['AllowRoot'] = false;
       $$cfg['Servers'][1]['AllowNoPassword'] = false;
+      // Signed link from the suite-manager instead of a public login page.
+      if (getenv('PHPMYADMIN_LOGIN') !== 'form' && getenv('PHPMYADMIN_SIGNON_KEY') !== '') {
+          $$cfg['Servers'][1]['auth_type'] = 'signon';
+          $$cfg['Servers'][1]['SignonSession'] = 'SignonSession';
+          $$cfg['Servers'][1]['SignonURL'] = 'signon.php';
+          $$cfg['Servers'][1]['LogoutURL'] = 'signon.php?logout=1';
+      }
+
+  # Checks a link signed by the suite-manager, then opens the session with the
+  # database's credentials. Token: base64url(JSON payload) "." base64url(Ed25519
+  # signature of the payload's bytes); payload {"instance": APP_SLUG, "user":
+  # who asked (shown in the logs), "exp": Unix time, at most 120 s ahead, "jti":
+  # random id, used once}. Key: base64 of the 32-byte Ed25519 public key.
+  phpmyadmin-signon:
+    content: |
+      <?php
+      declare(strict_types=1);
+
+      function refuse(string $$why): never {
+          error_log('signon: refused, ' . $$why);
+          http_response_code(403);
+          header('Content-Type: text/plain; charset=utf-8');
+          exit("Accès refusé : ouvrez la base depuis le suite-manager.\n");
+      }
+
+      function b64url(string $$s): string|false {
+          return base64_decode(strtr($$s, '-_', '+/'), true);
+      }
+
+      session_name('SignonSession');
+      session_set_cookie_params(['secure' => true, 'httponly' => true, 'samesite' => 'Lax']);
+      session_start();
+
+      if (isset($$_GET['logout'])) {
+          $$_SESSION = [];
+          session_destroy();
+          header('Content-Type: text/plain; charset=utf-8');
+          exit("Session fermée.\n");
+      }
+
+      $$key = base64_decode((string) getenv('PHPMYADMIN_SIGNON_KEY'), true);
+      if ($$key === false || strlen($$key) !== SODIUM_CRYPTO_SIGN_PUBLICKEYBYTES) {
+          refuse('no valid public key');
+      }
+      $$parts = explode('.', (string) ($$_GET['token'] ?? ''));
+      if (count($$parts) !== 2) {
+          refuse('malformed token');
+      }
+      $$payload = b64url($$parts[0]);
+      $$signature = b64url($$parts[1]);
+      if ($$payload === false || $$signature === false
+          || strlen($$signature) !== SODIUM_CRYPTO_SIGN_BYTES
+          || !sodium_crypto_sign_verify_detached($$signature, $$payload, $$key)) {
+          refuse('bad signature');
+      }
+      $$claims = json_decode($$payload, true);
+      if (!is_array($$claims)) {
+          refuse('bad payload');
+      }
+      $$now = time();
+      $$exp = (int) ($$claims['exp'] ?? 0);
+      if ($$exp < $$now || $$exp > $$now + 120) {
+          refuse('expired');
+      }
+      if (($$claims['instance'] ?? '') !== getenv('SIGNON_INSTANCE')) {
+          refuse('other instance');
+      }
+      $$jti = (string) ($$claims['jti'] ?? '');
+      if (!preg_match('/^[A-Za-z0-9_-]{16,64}$$/', $$jti)) {
+          refuse('bad jti');
+      }
+      // Used once: a used id is remembered until it expires.
+      $$dir = sys_get_temp_dir() . '/signon-jti';
+      @mkdir($$dir, 0700);
+      foreach (glob($$dir . '/*') ?: [] as $$file) {
+          if (filemtime($$file) < $$now - 300) {
+              @unlink($$file);
+          }
+      }
+      $$used = @fopen($$dir . '/' . $$jti, 'x');
+      if ($$used === false) {
+          refuse('token already used');
+      }
+      fclose($$used);
+
+      error_log(sprintf('signon: %s opened %s', (string) ($$claims['user'] ?? '?'), getenv('SIGNON_INSTANCE')));
+      session_regenerate_id(true);
+      $$_SESSION['PMA_single_signon_user'] = (string) getenv('SIGNON_DB_USER');
+      $$_SESSION['PMA_single_signon_password'] = (string) getenv('SIGNON_DB_PASSWORD');
+      session_write_close();
+      header('Location: index.php');
 
 volumes:
   app:

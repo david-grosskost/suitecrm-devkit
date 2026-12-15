@@ -78,7 +78,10 @@ Réglages attendus : environnement GitHub (`demo`, `staging` ou `production`, av
 obligatoire pour la production) portant `APP_SLUG` et `APP_HOST` ; au niveau du dépôt, le
 secret `DEPLOY_SSH_KEY` et les variables `DEPLOY_HOST`, `DEPLOY_USER`, `DEPLOY_KNOWN_HOSTS`.
 `DEPLOY_HOST` peut aussi être posé dans un environnement : il l'emporte sur celui du dépôt
-(ex. un staging sur un autre serveur que la prod).
+(ex. un staging sur un autre serveur que la prod). Facultative : la variable `SUITE_MANAGER_PUBLIC_KEY`
+(clé publique du suite-manager, pas un secret), copiée dans le `.env.local` à chaque
+déploiement, pour ouvrir le phpMyAdmin de l'instance depuis le suite-manager
+([commandes](commandes.md#parcourir-la-base--phpmyadmin)).
 
 ### L'adresse de l'instance (DNS)
 
