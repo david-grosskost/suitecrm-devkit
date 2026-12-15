@@ -1,0 +1,134 @@
+# Weekly scan of a SuiteCRM project's image for known vulnerabilities, called
+# by the project (suitecrm-core, each client):
+#   on:
+#     schedule:
+#       - cron: "17 6 * * 1"     # every Monday, 6:17 UTC
+#     workflow_dispatch:
+#       inputs:
+#         version: { description: "Version (vide : la dernière publiée)", type: string, default: "" }
+#   jobs:
+#     scan:
+#       permissions: { contents: read, packages: read }
+#       uses: david-grosskost/suitecrm-devkit/.github/workflows/scan.yml@vX.Y.Z
+#       with:
+#         version: ${{ inputs.version || '' }}
+#
+# A release is scanned when it is built (release.yml); vulnerabilities found
+# afterwards are only seen here. Scans the image of the given version, else of
+# the latest release, with make security@image: fails, and GitHub emails it,
+# on a critical, fixable vulnerability of the system packages (fix: a new
+# release, which rebuilds the image with the Debian updates, then a
+# deployment). Libraries are listed, never blocking.
+#
+# Leaves the artifact scan-report (scan-report.json, 90 days), read by the
+# suite-manager: {"repository", "version", "image", "scanned_at", "status":
+# "ok" | "critical", "os": {"critical", "high"}, "libraries": {"critical",
+# "high"}, "critical_fixable": [{"id", "package", "installed", "fixed",
+# "title"}]}, counts of fixable vulnerabilities only.
+name: Scan
+
+on:
+  workflow_call:
+    inputs:
+      version:
+        description: Version to scan (1.2.0 or v1.2.0), empty for the latest release
+        type: string
+        default: ""
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  scan:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+      VERSION: ${{ inputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Find the image
+        run: |
+          version="${VERSION#v}"
+          if [ -z "$version" ]; then
+            version="$(gh release view --repo "$GITHUB_REPOSITORY" --json tagName --jq .tagName)"
+            version="${version#v}"
+          fi
+          [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] \
+            || { echo "::error::version invalide ou aucune version publiée : « $version »"; exit 1; }
+          image="ghcr.io/${GITHUB_REPOSITORY,,}:$version"
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+          echo "IMAGE=$image" >> "$GITHUB_ENV"
+
+      - name: Pull the image
+        run: |
+          echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          docker pull --quiet "$IMAGE"
+
+      - name: Install the devkit
+        run: make
+
+      # Same rule as at the release: blocking only for a critical, fixable
+      # vulnerability of the system packages. The verdict is kept for the end:
+      # the report is written and uploaded first.
+      - name: Scan the image (Trivy)
+        id: scan
+        continue-on-error: true
+        run: make security@image IMAGE="$IMAGE" REPORT="$RUNNER_TEMP/trivy.json"
+
+      - name: Write the report
+        if: always()
+        env:
+          OUTCOME: ${{ steps.scan.outcome }}
+        run: |
+          trivy="$RUNNER_TEMP/trivy.json"
+          [ -s "$trivy" ] || echo '{"Results": []}' > "$trivy"
+          status=ok
+          [ "$OUTCOME" = success ] || status=critical
+          jq --arg repository "$GITHUB_REPOSITORY" --arg version "$VERSION" \
+             --arg image "$IMAGE" --arg status "$status" \
+             --arg scanned_at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" '
+            def vulns(c): [.Results[]? | select(.Class == c) | .Vulnerabilities[]?];
+            def count(c; s): [vulns(c)[] | select(.Severity == s)] | length;
+            {
+              repository: $repository, version: $version, image: $image,
+              scanned_at: $scanned_at, status: $status,
+              os: {critical: count("os-pkgs"; "CRITICAL"), high: count("os-pkgs"; "HIGH")},
+              libraries: {critical: count("lang-pkgs"; "CRITICAL"), high: count("lang-pkgs"; "HIGH")},
+              critical_fixable: [vulns("os-pkgs")[] | select(.Severity == "CRITICAL") | {
+                id: .VulnerabilityID, package: .PkgName, installed: .InstalledVersion,
+                fixed: .FixedVersion, title: (.Title // "")
+              }]
+            }' "$trivy" > scan-report.json
+          {
+            echo "### Scan de l'image $VERSION"
+            echo
+            if [ "$status" = ok ]; then
+              echo "✅ Aucune faille critique corrigeable dans les paquets du système."
+            else
+              echo "❌ Faille critique corrigeable dans les paquets du système : faire une nouvelle version (elle reconstruit l'image avec les mises à jour Debian), puis la déployer."
+            fi
+            echo
+            echo "| | Critiques | Élevées |"
+            echo "|---|---|---|"
+            jq -r '"| Système | \(.os.critical) | \(.os.high) |", "| Bibliothèques | \(.libraries.critical) | \(.libraries.high) |"' scan-report.json
+            jq -r '.critical_fixable[] | "- \(.id) : \(.package) \(.installed) → \(.fixed)"' scan-report.json
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload the report
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: scan-report
+          path: scan-report.json
+          retention-days: 90
+
+      - name: Verdict
+        if: steps.scan.outcome != 'success'
+        run: |
+          echo "::error::faille critique corrigeable dans $IMAGE : faire une nouvelle version, puis la déployer"
+          exit 1
