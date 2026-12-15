@@ -163,6 +163,28 @@ compose () {
     -f compose.yaml -f "compose.$APP_ENV.yaml" "$@"
 }
 
+# Writes mailpit.auth, the inbox's password file (compose.demo.yaml): the hash
+# given by the suite-manager (MAILPIT_PASSWORD_HASH, bcrypt), else, when the
+# file is missing, an APR1 hash of MAILPIT_PASSWORD from .env.local. Kept from
+# one deployment to the next otherwise. Hashes only: the file can be read by
+# the Mailpit container.
+mailpit_auth () {
+  local user hash
+  [ "$APP_ENV" != prod ] || return 0
+  user="$(env_value "$LOCAL_ENV_FILE" MAILPIT_USER)"
+  user="${user:-demo}"
+  if [ -n "${MAILPIT_PASSWORD_HASH:-}" ]; then
+    hash="$MAILPIT_PASSWORD_HASH"
+  elif [ ! -s mailpit.auth ]; then
+    hash="$(env_value "$LOCAL_ENV_FILE" MAILPIT_PASSWORD | openssl passwd -apr1 -stdin)"
+  else
+    return 0
+  fi
+  printf '%s:%s\n' "$user" "$hash" > mailpit.auth.tmp
+  chmod 644 mailpit.auth.tmp
+  mv mailpit.auth.tmp mailpit.auth
+}
+
 # Starts the version written in .env.local and waits until it is healthy.
 start () {
   info "Version $(env_value "$LOCAL_ENV_FILE" APP_VERSION)"
@@ -199,6 +221,7 @@ deploy () {
   fi
   set_env_value "$LOCAL_ENV_FILE" APP_VERSION "$APP_VERSION"
 
+  mailpit_auth
   start
 
   # SuiteCRM itself, installed once in the app volume (does nothing afterwards).

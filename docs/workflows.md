@@ -141,6 +141,14 @@ Les deux administrateurs :
   sudo -u deploy bash /srv/suitecrm/demo-cyclo-simon/server.sh prospect
   ```
 
+La boîte des e-mails de la démo (Mailpit, `https://mail-<adresse>`), identifiant `demo` :
+depuis le suite-manager, son mot de passe est choisi par lui et seule son empreinte bcrypt
+arrive (entrée `mailpit_password_hash` de `deploy.yml`) ; le suite-manager le garde chiffré
+pour le redonner au commercial et au prospect. Sans empreinte, le mot de passe est
+`MAILPIT_PASSWORD` du `.env.local` (généré au premier déploiement). Sur le serveur, Mailpit
+ne lit que des empreintes, dans `mailpit.auth` (écrit par `server.sh`, gardé d'un
+déploiement à l'autre).
+
   Une fois qu'il a choisi le sien, la commande le dit et oublie le premier.
 
 Le logo est une adresse https (PNG, JPEG ou GIF, 2 Mo au plus) : le workflow le télécharge

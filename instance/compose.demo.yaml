@@ -3,8 +3,8 @@
 # Data lives in the instance directory (/srv/suitecrm/<slug>/data), not in
 # Docker volumes: one instance = one directory, backed up with it.
 # Mailpit catches every email sent by SuiteCRM: a demo never writes to a real
-# inbox. Inbox on https://mail-<APP_HOST>, behind a password (MAILPIT_PASSWORD
-# in .env.local). One level only under the domain: the wildcard certificate
+# inbox. Inbox on https://mail-<APP_HOST>, behind a password (mailpit.auth,
+# written by server.sh). One level only under the domain: the wildcard certificate
 # covers *.<domain>, not *.demo-<client>.<domain>.
 
 x-server-image: &server-image
@@ -42,8 +42,12 @@ services:
     restart: unless-stopped
     environment:
       # Web interface and API. Unique per instance: one demo's password never
-      # opens another's inbox.
-      MP_UI_AUTH: ${MAILPIT_USER:-demo}:${MAILPIT_PASSWORD:?MAILPIT_PASSWORD manquant dans .env.local}
+      # opens another's inbox. mailpit.auth (written by server.sh) holds the
+      # user and the hash of the password: the one chosen in the suite-manager,
+      # else MAILPIT_PASSWORD of .env.local.
+      MP_UI_AUTH_FILE: /etc/mailpit/auth
+    volumes:
+      - ./mailpit.auth:/etc/mailpit/auth:ro
     networks:
       - proxy
       - default
