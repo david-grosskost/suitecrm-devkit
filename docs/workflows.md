@@ -25,6 +25,7 @@ en tête du fichier du workflow.
 | `support-copy.yml` | `make app@install DATA=prod` | copie de la prod d'un client, chiffrée pour un seul ordinateur, gardée un jour (environnement `support`, sans approbation) |
 | `extensions.yml` | à la demande | installe des extensions du catalogue de l'image dans le staging ou la prod (approbation de la prod) |
 | `promote.yml` | à la demande, après `deploy.yml` en production | passe une démo en prod : sa base et ses fichiers remplacent la prod neuve du client, données de démo retirées |
+| `scan.yml` | planifié (hebdomadaire), ou à la demande | rescanne l'image de la dernière version (ou d'une version donnée) : échoue, et GitHub l'envoie par e-mail, sur une faille critique corrigeable du système ; rapport `scan-report` pour le suite-manager |
 | `zap.yml` | planifié (hebdomadaire) | scan passif OWASP ZAP d'une instance en ligne ; échoue sur une alerte à haut risque |
 
 ## Contrôles obligatoires
@@ -62,6 +63,32 @@ release-please ouvre et tient à jour. Sa version vient des commits depuis la pr
 Sans `RELEASE_TOKEN`, cette pull request est ouverte avec le jeton de GitHub Actions : sa
 CI ne démarre qu'après **Approve workflows to run**, et la règle de `main` demande une
 dérogation pour la merger (voir [Réglages GitHub](reglages-github.md)).
+
+Une image n'est scannée qu'à sa construction : une faille publiée après n'est vue que par
+le scan hebdomadaire (`scan.yml`), que le core et chaque client appellent :
+
+```yaml
+on:
+  schedule:
+    - cron: "17 6 * * 1"
+  workflow_dispatch:
+    inputs:
+      version: { description: "Version (vide : la dernière publiée)", type: string, default: "" }
+jobs:
+  scan:
+    permissions: { contents: read, packages: read }
+    uses: david-grosskost/suitecrm-devkit/.github/workflows/scan.yml@vX.Y.Z
+    with:
+      version: ${{ inputs.version || '' }}
+```
+
+Faille critique corrigeable : le scan échoue, GitHub envoie l'échec par e-mail à qui a
+fusionné le dernier changement de ce fichier. Correction : une nouvelle version (elle
+reconstruit l'image avec les mises à jour Debian, `SECURITY_REFRESH`), puis son
+déploiement. Le rapport (`scan-report.json`, gardé 90 jours) donne les nombres de failles
+corrigeables, critiques et élevées, du système et des bibliothèques, et la liste des
+critiques : le suite-manager le lit par l'API de GitHub, et peut lancer le scan d'une
+version précise (celle d'une prod).
 
 Le devkit lui-même ne passe pas par release-please : ses versions sont des tags posés à la
 main (voir [Développement](developpement.md)).

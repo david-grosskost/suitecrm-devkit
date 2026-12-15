@@ -9,8 +9,10 @@
 #
 # Without IMAGE, scans the image of the app service of compose.yaml (the one
 # built by make app@update). The release workflow scans the image it built.
+# With REPORT, also writes Trivy's JSON report (high and critical, fixable
+# only) to that file, for scan.yml and the suite-manager.
 #
-# @usage make security@image [IMAGE=ghcr.io/owner/project:1.2.0]
+# @usage make security@image [IMAGE=ghcr.io/owner/project:1.2.0] [REPORT=trivy.json]
 set -euo pipefail
 . "$(dirname "$0")/../lib.sh"
 
@@ -39,6 +41,16 @@ trivy () {
     -v trivy-cache:/root/.cache/trivy \
     "$TRIVY_IMAGE" image --no-progress --skip-version-check --ignore-unfixed "$@" "$image"
 }
+
+if [ -n "${REPORT:-}" ]; then
+  report_dir="$(cd "$(dirname "$REPORT")" && pwd)"
+  run docker run --rm \
+    -v /var/run/docker.sock:/var/run/docker.sock \
+    -v trivy-cache:/root/.cache/trivy \
+    -v "$report_dir:/report" \
+    "$TRIVY_IMAGE" image --no-progress --skip-version-check --ignore-unfixed \
+    --severity HIGH,CRITICAL --format json --output "/report/$(basename "$REPORT")" "$image"
+fi
 
 info "Bibliothèques de l'application (pour information) :"
 trivy --pkg-types library --severity HIGH,CRITICAL --exit-code 0
