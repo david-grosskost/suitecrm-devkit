@@ -225,8 +225,11 @@ les extensions installées. **Une seule fois** : la prod est marquée (`PROMOTED
 `.env.local`) et une seconde restauration est refusée, pour ne jamais écraser les saisies
 du client. La démo reste intacte : on la supprime quand le client est content.
 
-Après le passage : régler le serveur d'envoi des e-mails du client (Administration ›
-Paramètres des e-mails) ; celui de la démo (Mailpit) n'existe pas en prod.
+Le serveur d'envoi des e-mails du client se pose avant le passage, dans l'environnement
+`production` (voir « Les e-mails d'une prod ») : la restauration redémarre l'application,
+qui l'applique alors à la base venue de la démo (celle-ci envoyait vers Mailpit, absent en
+prod). Sans ces réglages, l'administrateur le règle après le passage dans SuiteCRM
+(Administration › Paramètres e-mails).
 
 Réglages du dépôt client, en plus de ceux de `deploy.yml` pour l'environnement
 `production` : la variable de dépôt `DEMO_DEPLOY_HOST` (le serveur de la démo). Sa clé
