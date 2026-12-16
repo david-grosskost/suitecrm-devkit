@@ -47,17 +47,11 @@ jeton par défaut de GitHub Actions, et GitHub ne déclenche aucun workflow sur 
 request créée par ce jeton — pour éviter les boucles. Les contrôles ne se posent donc
 jamais sur une PR de release, qui resterait bloquée indéfiniment.
 
-Les dépôts qui ont un `RELEASE_TOKEN` (ci-dessous) n'ont pas ce problème et **ne doivent
-pas avoir de dérogation du tout**.
+Les dépôts dont release-please passe par la **GitHub App** du suite-manager (ci-dessous)
+n'ont pas ce problème et **ne doivent pas avoir de dérogation du tout** : retirer le rôle
+de la *Bypass list* une fois leur première pull request de version passée avec l'App.
 
 Jamais le mode **Always** : il autorise aussi les pushes directs sur `main`.
-
-Cette dérogation disparaît le jour où une **GitHub App** remplace les jetons personnels :
-installée une fois sur l'organisation, elle fabrique à la volée un jeton de courte durée
-pour chaque dépôt, les workflows se déclenchent normalement, et plus aucun secret n'est à
-recopier. C'est le bon moment pour la mettre en place : au passage sur le GitHub de
-l'entreprise. Sur un compte personnel elle n'apporte rien, sa clé privée devant être
-recopiée dans chaque dépôt.
 
 ## Règle sur les tags de version
 
@@ -67,19 +61,24 @@ recopiée dans chaque dépôt.
 - Cocher **Block force pushes** et **Restrict updates** : une version publiée ne bouge
   plus. Un tag posé par erreur se supprime, il ne se déplace pas.
 
-## Token de release
+## Jeton de release : la GitHub App
 
-Les dépôts qui publient une version (core, extensions, projets clients) ont besoin d'un
-secret nommé `RELEASE_TOKEN` : **Settings → Secrets and variables → Actions → New
-repository secret**.
+release-please (`release.yml`) ouvre ses pull requests de version avec le premier jeton
+qu'il trouve :
 
-C'est un *fine-grained personal access token* sur ce dépôt, avec les permissions
-`Contents: Read and write` et `Pull requests: Read and write`. Il sert à release-please,
-dont les pull requests doivent déclencher la CI — ce que le token par défaut de GitHub
-Actions ne permet pas.
+1. **La GitHub App du suite-manager** (`suite-manager-david-grosskost`, installée sur tous
+   les dépôts du compte) : la variable `SUITE_MANAGER_APP_CLIENT_ID` (son *Client ID*, pas
+   secret) et le secret `SUITE_MANAGER_APP_PRIVATE_KEY` (sa clé privée), dans **Settings →
+   Secrets and variables → Actions** du dépôt. Le suite-manager les pose lui-même ; à la main,
+   la clé se colle **dans l'interface de GitHub uniquement**. Le workflow en tire un jeton
+   d'une heure, limité au dépôt, avec `Contents` et `Pull requests` en écriture.
+2. **`RELEASE_TOKEN`**, l'ancienne façon : un *fine-grained personal access token* (mêmes
+   permissions), à retirer du dépôt une fois l'App en place.
+3. À défaut, le jeton de GitHub Actions : la CI des pull requests de version ne démarre
+   pas seule et la dérogation ci-dessus est nécessaire.
 
-Ce token se crée et se colle **dans l'interface de GitHub uniquement** : jamais dans un
-fichier, un commit ou une conversation.
+Les noms commencent par `SUITE_MANAGER_` : GitHub refuse les secrets et variables qui
+commencent par `GITHUB_`.
 
 ## Actions
 
