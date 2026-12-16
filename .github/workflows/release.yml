@@ -18,8 +18,13 @@
 # Outputs release_created and version: the project can chain its demo
 # deployment (deploy.yml), which then starts once the image is pushed.
 #
-# Optional secret RELEASE_TOKEN (personal access token): without it,
-# release pull requests are opened with GITHUB_TOKEN and do not trigger the CI.
+# The token of release-please, first found of:
+# - the suite-manager's GitHub App: variable SUITE_MANAGER_APP_CLIENT_ID and
+#   secret SUITE_MANAGER_APP_PRIVATE_KEY (both set by the suite-manager), a
+#   one-hour token for this repository only;
+# - secret RELEASE_TOKEN (personal access token), the former way;
+# - GITHUB_TOKEN: release pull requests then do not trigger the CI, and the
+#   rule of main needs an admin bypass to merge them.
 name: Release
 
 on:
@@ -35,6 +40,8 @@ on:
         default: base
     secrets:
       RELEASE_TOKEN:
+        required: false
+      SUITE_MANAGER_APP_PRIVATE_KEY:
         required: false
     # For the jobs that follow in the project, e.g. the demo deployment.
     outputs:
@@ -53,10 +60,22 @@ jobs:
       version: ${{ steps.release.outputs.version }}
       tag_name: ${{ steps.release.outputs.tag_name }}
     steps:
+      # Scoped to this repository (no owner given). Its pull requests and tags
+      # then trigger the CI like a person's: no bypass of the rule of main is
+      # needed to merge a release.
+      - id: app-token
+        if: vars.SUITE_MANAGER_APP_CLIENT_ID != ''
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ vars.SUITE_MANAGER_APP_CLIENT_ID }}
+          private-key: ${{ secrets.SUITE_MANAGER_APP_PRIVATE_KEY }}
+          permission-contents: write
+          permission-pull-requests: write
+
       - id: release
         uses: googleapis/release-please-action@45996ed1f6d02564a971a2fa1b5860e934307cf7 # v5.0.0
         with:
-          token: ${{ secrets.RELEASE_TOKEN || github.token }}
+          token: ${{ steps.app-token.outputs.token || secrets.RELEASE_TOKEN || github.token }}
           config-file: release-please-config.json
           manifest-file: .release-please-manifest.json
 

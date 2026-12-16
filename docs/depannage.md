@@ -41,8 +41,9 @@ Viser 65 caractères, GitHub ajoutant ` (#NN)` au merge.
 ### La CI d'une pull request de release ne démarre pas
 
 La pull request a été ouverte par le jeton de GitHub Actions, qui ne déclenche pas de
-workflow. Cliquer sur **Approve workflows to run** dans la pull request, ou poser un
-`RELEASE_TOKEN` (voir [Réglages GitHub](reglages-github.md#token-de-release)).
+workflow. Cliquer sur **Approve workflows to run** dans la pull request, ou donner au
+dépôt les réglages de la GitHub App du suite-manager (voir
+[Réglages GitHub](reglages-github.md#jeton-de-release--la-github-app)).
 
 ## Base et données de démo
 

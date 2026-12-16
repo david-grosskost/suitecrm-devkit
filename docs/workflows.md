@@ -60,9 +60,11 @@ Une release se fait en mergeant la pull request « chore(main): release x.y.z »
 release-please ouvre et tient à jour. Sa version vient des commits depuis la précédente
 (`feat` → mineure, `fix` → correctif ; en 0.x, `feat` monte le deuxième chiffre).
 
-Sans `RELEASE_TOKEN`, cette pull request est ouverte avec le jeton de GitHub Actions : sa
-CI ne démarre qu'après **Approve workflows to run**, et la règle de `main` demande une
-dérogation pour la merger (voir [Réglages GitHub](reglages-github.md)).
+Elle est ouverte au nom de la GitHub App du suite-manager quand le dépôt en a les
+réglages (`SUITE_MANAGER_APP_CLIENT_ID`, `SUITE_MANAGER_APP_PRIVATE_KEY`), sinon avec
+`RELEASE_TOKEN`. Sans l'un ni l'autre, c'est le jeton de GitHub Actions : sa CI ne démarre
+qu'après **Approve workflows to run**, et la règle de `main` demande une dérogation pour la
+merger (voir [Réglages GitHub](reglages-github.md#jeton-de-release--la-github-app)).
 
 Une image n'est scannée qu'à sa construction : une faille publiée après n'est vue que par
 le scan hebdomadaire (`scan.yml`), que le core et chaque client appellent :
