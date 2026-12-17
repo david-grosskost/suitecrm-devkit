@@ -13,9 +13,11 @@
 #       with:
 #         demo: Cyclo Simon        # the demo, as named at its creation
 #         confirm: cyclo-simon     # the production's APP_SLUG, typed again
+#         demo_host: vps-ovh.example.com           # optional: the demo's server
+#         demo_host_key: ssh-ed25519 AAAA…         # with demo_host: its SSH key
 #       secrets: inherit
 #
-# 1. On the demo's server (DEMO_DEPLOY_HOST): server.sh capture writes its
+# 1. On the demo's server (demo_host, else DEMO_DEPLOY_HOST): server.sh capture writes its
 #    database and its files (custom/, upload/, config_override.php), never
 #    its secrets.
 # 2. The capture travels through this runner (deleted at the end) to the
@@ -26,9 +28,11 @@
 #    refused on a production already promoted.
 # 4. The smoke test checks the production from outside.
 #
-# Settings: those of deploy.yml for the environment production, plus the
-# repository variable DEMO_DEPLOY_HOST (the demo's server). DEPLOY_SSH_KEY must
-# open both servers, and DEPLOY_KNOWN_HOSTS hold both.
+# Settings: those of deploy.yml for the environment production. The demo's
+# server: the inputs demo_host and demo_host_key (from the suite-manager, which
+# knows where each demo lives: the key line is added to the runner's
+# known_hosts), else the repository variable DEMO_DEPLOY_HOST, whose key must
+# then be in DEPLOY_KNOWN_HOSTS. DEPLOY_SSH_KEY must open both servers.
 name: Promote a demo to production
 
 on:
@@ -42,6 +46,14 @@ on:
         description: The production's APP_SLUG, typed again
         type: string
         required: true
+      demo_host:
+        description: Server of the demo, from the suite-manager (empty, the variable DEMO_DEPLOY_HOST)
+        type: string
+        default: ""
+      demo_host_key:
+        description: Its SSH public key, a known_hosts line without the host (with demo_host)
+        type: string
+        default: ""
     secrets:
       DEPLOY_SSH_KEY:
         required: true
@@ -76,7 +88,9 @@ jobs:
       APP_HOST: ${{ vars.APP_HOST }}
       DEPLOY_HOST: ${{ vars.DEPLOY_HOST }}
       DEPLOY_USER: ${{ vars.DEPLOY_USER }}
-      DEMO_DEPLOY_HOST: ${{ vars.DEMO_DEPLOY_HOST }}
+      DEMO_DEPLOY_HOST: ${{ inputs.demo_host || vars.DEMO_DEPLOY_HOST }}
+      DEMO_HOST: ${{ inputs.demo_host }}
+      DEMO_HOST_KEY: ${{ inputs.demo_host_key }}
     steps:
       - name: Check the settings
         run: |
@@ -95,6 +109,14 @@ jobs:
           name="${name#demo-}"
           demo_slug="demo-$name"
           { [ -n "$name" ] && [ "${#demo_slug}" -le 40 ]; } || error "nom de démo invalide : « $DEMO »"
+          # The demo's server chosen in the suite-manager: its address and its
+          # public key, both or neither (same rules as server_host in deploy.yml).
+          if [ -n "$DEMO_HOST$DEMO_HOST_KEY" ]; then
+            [[ $DEMO_HOST =~ ^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$ ]] \
+              || error "demo_host invalide : « $DEMO_HOST »"
+            [[ $DEMO_HOST_KEY =~ ^(ssh-ed25519|ecdsa-sha2-nistp(256|384|521)|ssh-rsa)\ [A-Za-z0-9+/]+={0,3}$ ]] \
+              || error "demo_host_key invalide (attendu : ssh-ed25519 AAAA…)"
+          fi
           [ "$failed" = 0 ] || exit 1
 
           {
@@ -131,6 +153,10 @@ jobs:
           [ -n "$DEPLOY_KNOWN_HOSTS" ] || { echo "::error::variable DEPLOY_KNOWN_HOSTS manquante"; exit 1; }
           install -m 700 -d ~/.ssh
           printf '%s\n' "$DEPLOY_KNOWN_HOSTS" > ~/.ssh/known_hosts
+          # The demo's server given as inputs (checked above): its key too.
+          if [ -n "$DEMO_HOST" ]; then
+            printf '%s %s\n' "$DEMO_HOST" "$DEMO_HOST_KEY" >> ~/.ssh/known_hosts
+          fi
           ( umask 077 && printf '%s\n' "$DEPLOY_SSH_KEY" > ~/.ssh/id_ed25519 )
 
       # The devkit's server.sh, beside the demo's own (which may be older):

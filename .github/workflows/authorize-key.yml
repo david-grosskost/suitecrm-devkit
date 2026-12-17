@@ -1,0 +1,172 @@
+# Authorizes, or revokes, the deploy key of a client's repository on the
+# servers: the line « restrict ssh-ed25519 <base64> deploy@suitecrm-client-<slug> »
+# in the deploy user's authorized_keys (deploy/authorize-key.sh). Called from
+# suitecrm-core, whose key (DEPLOY_SSH_KEY) opens every server, by its
+# « Autoriser une clé » workflow, itself launched by the suite-manager:
+#   jobs:
+#     key:
+#       uses: david-grosskost/suitecrm-devkit/.github/workflows/authorize-key.yml@vX.Y.Z
+#       with:
+#         mode: authorize                     # or revoke
+#         repository: suitecrm-client-acme
+#         public_key: ssh-ed25519 AAAAC3Nza…  # authorize only: no option, no comment
+#         servers: |                          # one known_hosts line per server
+#           vps-1.example.com ssh-ed25519 AAAAC3Nza…
+#           vps-2.example.com ssh-ed25519 AAAAC3Nza…
+#       secrets: inherit
+#
+# servers: one line per server, « <host> <key type> <base64> », exactly a
+# known_hosts line (the format of DEPLOY_KNOWN_HOSTS), newline separated: the
+# host and its key cannot be told apart in a list separated by spaces only.
+# These lines are the runner's whole known_hosts: a server whose key does not
+# match is not reached. Host: a DNS name or an IPv4 address, no wildcard, no
+# port, no hashed entry; at most 10 servers.
+#
+# The job runs in the environment servers: it waits for a person's approval
+# (its required reviewer), never given by the suite-manager. Settings there or
+# in the repository: variable DEPLOY_USER (deploy), secret DEPLOY_SSH_KEY.
+#
+# Every value is checked before any server is reached, and goes to the scripts
+# through environment variables, never written into them.
+name: Authorize a deploy key
+
+on:
+  workflow_call:
+    inputs:
+      mode:
+        description: authorize (add or replace the key) or revoke (remove it)
+        type: string
+        required: true
+      repository:
+        description: The client's repository, suitecrm-client-<client>
+        type: string
+        required: true
+      public_key:
+        description: Its deploy key, « ssh-ed25519 <base64> » without option or comment (authorize)
+        type: string
+        default: ""
+      servers:
+        description: One known_hosts line per server, « <host> <key type> <base64> »
+        type: string
+        required: true
+    secrets:
+      DEPLOY_SSH_KEY:
+        required: true
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  key:
+    runs-on: ubuntu-latest
+    # A person approves (the environment's required reviewer): deploy is in
+    # the docker group on the servers, which is as much as root.
+    environment: servers
+    # One change of the authorized_keys at a time.
+    concurrency:
+      group: authorize-key-${{ github.repository }}
+      cancel-in-progress: false
+    permissions:
+      contents: read
+    timeout-minutes: 15
+    env:
+      MODE: ${{ inputs.mode }}
+      REPOSITORY: ${{ inputs.repository }}
+      PUBLIC_KEY: ${{ inputs.public_key }}
+      SERVERS: ${{ inputs.servers }}
+      DEPLOY_USER: ${{ vars.DEPLOY_USER }}
+    steps:
+      - name: Check the inputs
+        run: |
+          failed=0
+          error () { echo "::error::$*"; failed=1; }
+          [[ $MODE =~ ^(authorize|revoke)$ ]] || error "mode invalide : « $MODE » (authorize ou revoke)"
+          { [[ $REPOSITORY =~ ^suitecrm-client-[a-z0-9]+(-[a-z0-9]+)*$ ]] && [ "${#REPOSITORY}" -le 60 ]; } \
+            || error "dépôt invalide : « $REPOSITORY » (attendu : suitecrm-client-<client>)"
+          if [ "$MODE" = authorize ]; then
+            [[ $PUBLIC_KEY =~ ^ssh-ed25519\ AAAAC3NzaC1lZDI1NTE5AAAAI[A-Za-z0-9+/]{43}$ ]] \
+              || error "public_key invalide : une ligne « ssh-ed25519 AAAA… », sans option ni commentaire"
+          else
+            [ -z "$PUBLIC_KEY" ] || error "public_key : seulement avec mode authorize"
+          fi
+          [[ $DEPLOY_USER =~ ^[a-z_][a-z0-9_-]*$ ]] || error "variable DEPLOY_USER manquante ou invalide"
+
+          host_re='([a-z0-9]([a-z0-9-]*[a-z0-9])?\.)+[a-z][a-z0-9-]*[a-z0-9]|[0-9]{1,3}(\.[0-9]{1,3}){3}'
+          key_re='(ssh-ed25519|ecdsa-sha2-nistp(256|384|521)|ssh-rsa) [A-Za-z0-9+/]+={0,3}'
+          hosts=()
+          while IFS= read -r line || [ -n "$line" ]; do
+            line="${line%$'\r'}"
+            [ -n "$line" ] || continue
+            if [[ $line =~ ^($host_re)\ ($key_re)$ ]]; then
+              host="${line%% *}"
+              [[ " ${hosts[*]} " == *" $host "* ]] && error "serveur en double : $host"
+              hosts+=("$host")
+            else
+              error "ligne de servers invalide (attendu : <hôte> ssh-ed25519 AAAA…) : « ${line:0:80} »"
+            fi
+          done <<< "$SERVERS"
+          [ "${#hosts[@]}" -ge 1 ] || error "servers : au moins un serveur"
+          [ "${#hosts[@]}" -le 10 ] || error "servers : 10 serveurs au plus"
+          [ "$failed" = 0 ] || exit 1
+          echo "HOSTS=${hosts[*]}" >> "$GITHUB_ENV"
+          echo "$MODE $REPOSITORY sur : ${hosts[*]}"
+
+      # The script, in the devkit version of the calling project (composer.lock).
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up PHP and Composer
+        uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # 2.40.0
+        with:
+          php-version: '8.4'
+          tools: composer
+          coverage: none
+
+      - name: Install the devkit
+        env:
+          COMPOSER_ROOT_VERSION: dev-main
+        run: composer install --no-interaction --no-progress --no-scripts
+
+      - name: Configure SSH
+        env:
+          DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+        run: |
+          install -m 700 -d ~/.ssh
+          # The checked lines only: a server with another key is not reached.
+          printf '%s\n' "$SERVERS" | tr -d '\r' | sed '/^$/d' > ~/.ssh/known_hosts
+          ( umask 077 && printf '%s\n' "$DEPLOY_SSH_KEY" > ~/.ssh/id_ed25519 )
+
+      # On each server, the script read from stdin; its arguments quoted with
+      # printf %q (already checked). A failed server does not stop the others.
+      - name: ${{ inputs.mode == 'revoke' && 'Revoke' || 'Authorize' }} the key of ${{ inputs.repository }}
+        run: |
+          script=vendor/david-grosskost/suitecrm-devkit/deploy/authorize-key.sh
+          [ -f "$script" ] || { echo "::error::$script introuvable : devkit v0.41 ou plus dans composer.lock"; exit 1; }
+          args=("$MODE" "$REPOSITORY")
+          [ "$MODE" = revoke ] || args+=("$PUBLIC_KEY")
+          remote="bash -s --$(printf ' %q' "${args[@]}")"
+          declare -A labels=([added]="ajoutée" [present]="déjà présente" [replaced]="remplacée (une autre clé était là)" [removed]="retirée" [absent]="absente, rien à retirer")
+          failed=0
+          {
+            echo "### Clé de \`$REPOSITORY\` : $MODE"
+            echo ""
+            echo "| Serveur | Résultat |"
+            echo "|---|---|"
+          } >> "$GITHUB_STEP_SUMMARY"
+          for host in $HOSTS; do
+            if result="$(ssh -o BatchMode=yes -o StrictHostKeyChecking=yes -o ConnectTimeout=20 \
+                "$DEPLOY_USER@$host" "$remote" < "$script")"; then
+              [ "$result" = replaced ] && echo "::warning::$host : la clé de $REPOSITORY a été remplacée"
+              echo "| $host | ${labels[$result]:-$result} |" >> "$GITHUB_STEP_SUMMARY"
+              echo "$host : $result"
+            else
+              echo "::error::$host : échec, authorized_keys inchangé sur ce serveur"
+              echo "| $host | ❌ échec (voir le journal), rien de modifié |" >> "$GITHUB_STEP_SUMMARY"
+              failed=1
+            fi
+          done
+          exit "$failed"
+
+      - name: Remove the SSH key
+        if: always()
+        run: rm -f ~/.ssh/id_ed25519

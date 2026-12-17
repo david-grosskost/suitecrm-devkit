@@ -27,6 +27,7 @@ en tête du fichier du workflow.
 | `promote.yml` | à la demande, après `deploy.yml` en production | passe une démo en prod : sa base et ses fichiers remplacent la prod neuve du client, données de démo retirées |
 | `scan.yml` | planifié (hebdomadaire), ou à la demande | rescanne l'image de la dernière version (ou d'une version donnée) : échoue, et GitHub l'envoie par e-mail, sur une faille critique corrigeable du système ; rapport `scan-report` pour le suite-manager |
 | `zap.yml` | planifié (hebdomadaire) | scan passif OWASP ZAP d'une instance en ligne ; échoue sur une alerte à haut risque |
+| `authorize-key.yml` | à la demande, depuis suitecrm-core (approbation) | autorise ou retire la clé de déploiement d'un dépôt client sur les serveurs |
 
 ## Sans Docker Hub
 
@@ -263,8 +264,74 @@ prod). Sans ces réglages, l'administrateur le règle après le passage dans Sui
 (Administration › Paramètres e-mails).
 
 Réglages du dépôt client, en plus de ceux de `deploy.yml` pour l'environnement
-`production` : la variable de dépôt `DEMO_DEPLOY_HOST` (le serveur de la démo). Sa clé
-`DEPLOY_SSH_KEY` ouvre les deux serveurs, et `DEPLOY_KNOWN_HOSTS` les connaît tous les deux.
+`production` : le serveur de la démo. Le Suite Manager, qui sait où vit chaque démo, le
+donne en entrées : `demo_host` et `demo_host_key` (sa clé d'hôte, une ligne de
+`known_hosts` sans l'hôte), vérifiées comme `server_host` dans `deploy.yml` ; la ligne
+`<demo_host> <demo_host_key>` s'ajoute alors au `known_hosts` de la machine de GitHub.
+Sans ces entrées, la variable de dépôt `DEMO_DEPLOY_HOST`, dont la clé doit être dans
+`DEPLOY_KNOWN_HOSTS` (rien ne change pour Cyclo Simon et LudoGeek). Dans les deux cas,
+`DEPLOY_SSH_KEY` ouvre les deux serveurs.
+
+**Risque** : une démo sur un autre serveur que celui prévu suppose que la clé du dépôt
+client y soit autorisée (« Autoriser une clé », ci-dessous) ; sinon la capture échoue avant
+toute modification de la prod.
+
+## Clés de déploiement des clients
+
+Chaque dépôt client a **sa propre** clé de déploiement (`DEPLOY_SSH_KEY`), autorisée sur
+les serveurs par `authorize-key.yml`. Il est lancé dans **suitecrm-core**, dont la clé est
+déjà sur tous les serveurs, par son workflow « Autoriser une clé » (lancé par le Suite
+Manager) :
+
+- `mode` : `authorize` ou `revoke` ;
+- `repository` : `suitecrm-client-<client>` ;
+- `public_key` (pour `authorize`) : une seule ligne `ssh-ed25519 <base64>`, **sans option
+  ni commentaire** ; tout le reste est refusé ;
+- `servers` : une ligne par serveur, `<hôte> <type de clé> <base64>`, exactement une ligne
+  de `known_hosts` (le format de `DEPLOY_KNOWN_HOSTS`), séparées par des retours à la
+  ligne : dans une liste séparée par des espaces seulement, on ne distinguerait pas l'hôte
+  de sa clé. Ces lignes forment tout le `known_hosts` de la machine de GitHub : un serveur
+  dont la clé ne correspond pas n'est pas joint. Hôte : un nom DNS ou une adresse IPv4,
+  sans joker, port ni entrée hachée ; 10 serveurs au plus.
+
+Sur chaque serveur, en SSH avec la clé du core (utilisateur `DEPLOY_USER`), le script
+`deploy/authorize-key.sh` du devkit (celui de la version du core) tient dans
+`~deploy/.ssh/authorized_keys` la ligne :
+
+```
+restrict ssh-ed25519 <base64> deploy@suitecrm-client-<client>
+```
+
+- `authorize` l'ajoute ; si une ligne porte déjà ce commentaire avec une autre clé, elle
+  est remplacée (avertissement dans le journal) ;
+- `revoke` retire la ligne qui porte ce commentaire, **jamais une autre** ;
+- une ligne qui porte ce commentaire sans avoir ce format, ou deux lignes : refus, rien
+  n'est modifié ;
+- le fichier est réécrit par une copie à côté (mêmes droits, `600`), puis `mv` ;
+- `restrict` : ni redirection de ports, ni agent, ni terminal.
+
+Le résumé du job donne, par serveur : ajoutée, déjà présente, remplacée, retirée (ou
+absente). Un serveur en échec n'arrête pas les autres ; le job finit alors en échec.
+Toutes les valeurs passent par des variables d'environnement et sont vérifiées avant de
+joindre un serveur ; aucune n'est écrite dans un script.
+
+**Réglages de suitecrm-core** : l'environnement GitHub `servers`, avec **David comme
+relecteur obligatoire** (le job attend son approbation, jamais donnée par le Suite Manager)
+et limité à `main` ; la variable `DEPLOY_USER` et le secret `DEPLOY_SSH_KEY` (la clé du
+core).
+
+**Risques** :
+
+- `deploy` est dans le groupe `docker` sur les serveurs : **sa clé équivaut à root**.
+  Autoriser une clé, c'est donner le serveur entier à qui détient la clé privée (ici, les
+  secrets du dépôt client et ceux qui peuvent lancer ses workflows). L'approbation de David
+  protège cet ajout : vérifier le dépôt, la clé et les serveurs avant d'approuver.
+- Une clé par client sert à **retirer un client** (`revoke`, sans toucher aux autres) et à
+  **savoir qui s'est connecté** : le commentaire `deploy@suitecrm-client-<client>`
+  apparaît dans le journal de `sshd` (`Accepted publickey … ED25519 SHA256:…`, que l'on
+  rapproche de l'empreinte de la clé).
+- Le core lui-même garde sa clé sur tous les serveurs : son secret `DEPLOY_SSH_KEY` et son
+  environnement `servers` sont les plus sensibles de la plateforme.
 
 ## Staging d'un client
 
