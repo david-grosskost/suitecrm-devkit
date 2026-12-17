@@ -16,6 +16,12 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
+# Docker Hub images through Google's mirror (DOCKER_HUB_MIRROR, read by the
+# devkit's .make/scripts/lib.sh): GitHub's machines share their addresses, and
+# Docker Hub limits anonymous pulls per address (429 Too Many Requests).
+env:
+  DOCKER_HUB_MIRROR: mirror.gcr.io/
+
 jobs:
   # Runs the commit-msg hook on every pushed commit, so that commits made
   # without the local hook (web UI, other clone…) are checked too.
@@ -26,8 +32,22 @@ jobs:
         with:
           fetch-depth: 0
 
+      # Not in the devkit's own CI (ci.yml): its scripts are at the root, no vendor/.
+      # PHP and Composer of GitHub's machine: the project's Makefile would pull
+      # composer:2 from Docker Hub, which limits GitHub's shared addresses (429).
+      - name: Set up PHP and Composer
+        if: github.repository != 'david-grosskost/suitecrm-devkit'
+        uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # 2.40.0
+        with:
+          php-version: '8.4'
+          tools: composer
+          coverage: none
+
       - name: Install the devkit
-        run: make
+        if: github.repository != 'david-grosskost/suitecrm-devkit'
+        env:
+          COMPOSER_ROOT_VERSION: dev-main
+        run: composer install --no-interaction --no-progress
 
       - name: Check commit messages
         env:
@@ -91,10 +111,25 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - name: Install the devkit and its tools (gitleaks, shellcheck)
-        run: |
-          make
-          make git@hooks
+      # Not in the devkit's own CI (ci.yml): its scripts are at the root, no vendor/.
+      # PHP and Composer of GitHub's machine: the project's Makefile would pull
+      # composer:2 from Docker Hub, which limits GitHub's shared addresses (429).
+      - name: Set up PHP and Composer
+        if: github.repository != 'david-grosskost/suitecrm-devkit'
+        uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # 2.40.0
+        with:
+          php-version: '8.4'
+          tools: composer
+          coverage: none
+
+      - name: Install the devkit
+        if: github.repository != 'david-grosskost/suitecrm-devkit'
+        env:
+          COMPOSER_ROOT_VERSION: dev-main
+        run: composer install --no-interaction --no-progress
+
+      - name: Install the devkit's tools (gitleaks, shellcheck)
+        run: make git@hooks
 
       - name: Pre-commit checks on every file
         run: |

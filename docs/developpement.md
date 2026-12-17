@@ -49,6 +49,9 @@ git push origin v0.30.0
 
 `feat` → version mineure (deuxième chiffre en 0.x), `fix` ou `docs` seuls → correctif.
 
+Avant le tag, compléter son entrée dans [`CHANGELOG.md`](../CHANGELOG.md) : ce qui change,
+et qui est concerné.
+
 Chaque projet nomme la version du devkit **deux fois, toujours ensemble** :
 
 - `composer.json` : `"david-grosskost/suitecrm-devkit": "^0.30"` (en 0.x, `^0.29`

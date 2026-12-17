@@ -52,6 +52,12 @@ on:
         description: Version of the created release, e.g. 0.2.0
         value: ${{ jobs.release-please.outputs.version }}
 
+# Docker Hub images through Google's mirror (DOCKER_HUB_MIRROR, read by the
+# devkit's .make/scripts/lib.sh): GitHub's machines share their addresses, and
+# Docker Hub limits anonymous pulls per address (429 Too Many Requests).
+env:
+  DOCKER_HUB_MIRROR: mirror.gcr.io/
+
 jobs:
   release-please:
     runs-on: ubuntu-latest
@@ -89,7 +95,13 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
+      # The Dockerfile's FROM images (php, composer…) through Google's mirror
+      # too: BuildKit falls back to Docker Hub for an image the mirror lacks.
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+        with:
+          buildkitd-config-inline: |
+            [registry."docker.io"]
+              mirrors = ["mirror.gcr.io"]
 
       - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
@@ -118,8 +130,19 @@ jobs:
             org.opencontainers.image.version=${{ needs.release-please.outputs.version }}
             org.opencontainers.image.revision=${{ github.sha }}
 
+      # PHP and Composer of GitHub's machine: the project's Makefile would pull
+      # composer:2 from Docker Hub, which limits GitHub's shared addresses (429).
+      - name: Set up PHP and Composer
+        uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # 2.40.0
+        with:
+          php-version: '8.4'
+          tools: composer
+          coverage: none
+
       - name: Install the devkit
-        run: make
+        env:
+          COMPOSER_ROOT_VERSION: dev-main
+        run: composer install --no-interaction --no-progress
 
       # Fails on a critical, fixable vulnerability of the system packages:
       # the image is then not published, and the demo not deployed.
@@ -141,9 +164,21 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
+      # PHP and Composer of GitHub's machine: the project's Makefile would pull
+      # composer:2 from Docker Hub, which limits GitHub's shared addresses (429).
+      - name: Set up PHP and Composer
+        if: hashFiles('extension.json') != ''
+        uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # 2.40.0
+        with:
+          php-version: '8.4'
+          tools: composer
+          coverage: none
+
       - name: Install the devkit
         if: hashFiles('extension.json') != ''
-        run: make
+        env:
+          COMPOSER_ROOT_VERSION: dev-main
+        run: composer install --no-interaction --no-progress
 
       - name: Attach the Module Loader package to the release
         if: hashFiles('extension.json') != ''

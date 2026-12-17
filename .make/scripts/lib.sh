@@ -8,25 +8,51 @@ LOCAL_ENV_FILE=".env.local" # never versioned: environment and secrets
 NETWORK="proxy"
 SCRIPTS="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
-# Images of the tools: run in Docker, same versions everywhere.
-PHP_IMAGE="php:8.4-cli"
-COMPOSER_IMAGE="composer:2"
+# Registry the Docker Hub images are pulled from: empty (Docker Hub itself) on a
+# developer machine; mirror.gcr.io/ in the workflows (env DOCKER_HUB_MIRROR).
+# GitHub's machines share their addresses, and Docker Hub limits anonymous
+# pulls per address: "429 Too Many Requests" at random. Google's mirror serves
+# the same images, digests included, without that limit.
+DOCKER_HUB_MIRROR="${DOCKER_HUB_MIRROR:-}"
+
+# Name of a Docker Hub image, through DOCKER_HUB_MIRROR when it is set. On a
+# mirror, the official images (php, composer…) are under library/.
+#
+# @param string $1 Image as Docker Hub names it, e.g. php:8.4-cli
+hub_image () {
+  local image=$1
+  if [ -z "$DOCKER_HUB_MIRROR" ]; then
+    printf '%s\n' "$image"
+    return
+  fi
+  case ${image%%[:@]*} in
+    */*) ;;
+    *) image="library/$image" ;;
+  esac
+  printf '%s/%s\n' "${DOCKER_HUB_MIRROR%/}" "$image"
+}
+
+# Images of the tools: run in Docker, same versions everywhere. Every one of
+# them is on mirror.gcr.io (check a new one: docker manifest inspect
+# mirror.gcr.io/library/php:8.4-cli).
+PHP_IMAGE="$(hub_image php:8.4-cli)"
+COMPOSER_IMAGE="$(hub_image composer:2)"
 # Builds the Angular module of an extension (make front@build), with the
 # Node.js version SuiteCRM 8.10 is built with.
-NODE_IMAGE="node:22-bookworm"
+NODE_IMAGE="$(hub_image node:22-bookworm)"
 # SuiteCRM whose sources an extension's Angular module is built against: the
 # version of suitecrm-core's image. A module built against another version
 # may not load (shared Angular libraries).
 SUITECRM_VERSION="8.10.2"
-HADOLINT_IMAGE="hadolint/hadolint:v2.12.0"
+HADOLINT_IMAGE="$(hub_image hadolint/hadolint:v2.12.0)"
 PLAYWRIGHT_VERSION="1.61.1"
 PLAYWRIGHT_IMAGE="mcr.microsoft.com/playwright:v$PLAYWRIGHT_VERSION-noble"
 # Image scanner (make security@image). Pinned: never a floating tag, as the
 # Trivy release channels were briefly compromised in March 2026.
 # Pinned by digest too: a tag can be moved, a digest cannot.
-TRIVY_IMAGE="aquasec/trivy:0.76.2@sha256:8f6bb947dbc528902e11f2f5be52f7b519f6a39d5d148f41166f2040499768fb"
+TRIVY_IMAGE="$(hub_image aquasec/trivy:0.76.2@sha256:8f6bb947dbc528902e11f2f5be52f7b519f6a39d5d148f41166f2040499768fb)"
 # Passive scanner of a running instance (make security@zap). Pinned version.
-ZAP_IMAGE="zaproxy/zap-stable:2.17.0@sha256:9624669db72f54d86c4b46a7064518bd9bf79d8c61a4c31befa9923489f328af"
+ZAP_IMAGE="$(hub_image zaproxy/zap-stable:2.17.0@sha256:9624669db72f54d86c4b46a7064518bd9bf79d8c61a4c31befa9923489f328af)"
 
 # Git Bash would turn the /app of docker commands into a Windows path.
 export MSYS_NO_PATHCONV=1
@@ -151,7 +177,7 @@ host_pwd () { pwd -W 2>/dev/null || pwd; }
 SUPPORT_DIR=".tools/support"
 SUPPORT_KEY="$SUPPORT_DIR/age-key.txt"
 # Small image with the tools of the support copies, installed on the fly.
-SUPPORT_IMAGE="alpine:3.22"
+SUPPORT_IMAGE="$(hub_image alpine:3.22)"
 
 # Runs a shell command in a throwaway container with age and unzip, the
 # project mounted on /app (works the same from Git Bash and Linux). As root,

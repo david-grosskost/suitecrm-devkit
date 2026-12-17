@@ -22,6 +22,30 @@ impose LF : `git add --renormalize .`, puis recommiter.
 Le [reverse-proxy](https://github.com/david-grosskost/reverse-proxy) n'est pas démarré :
 `make app@start` dans son dossier (ou `make app@install` la première fois).
 
+## Workflows GitHub
+
+### `429 Too Many Requests` ou `authentication required` en téléchargeant une image
+
+Docker Hub limite les téléchargements anonymes par adresse, et les machines de GitHub
+partagent les leurs : un workflow tombait au hasard, souvent dès « Install the devkit »
+(le `Makefile` du projet téléchargeait `composer:2`). C'est arrivé à « Supprimer une
+démo » le 16 décembre 2026.
+
+Depuis la **v0.40.0**, les workflows n'en dépendent plus (voir
+[Workflows GitHub](workflows.md#sans-docker-hub)) : le devkit s'installe avec le PHP de la
+machine de GitHub, et les images viennent du miroir `mirror.gcr.io`. Si l'erreur revient :
+
+- le projet appelle-t-il les workflows en v0.40.0 ou après (`@v0.40.0` dans
+  `.github/workflows/`) ? Sinon, monter le devkit ;
+- l'image en cause est-elle sur le miroir ?
+  `docker manifest inspect mirror.gcr.io/library/<image>:<tag>` (`library/` pour les images
+  officielles). Le miroir ne garde que les images courantes : une version ancienne ou rare
+  peut manquer, Docker la prend alors sur Docker Hub. Monter vers une version courante, ou
+  relancer le workflow.
+
+Sur un poste, rien ne change : les images viennent de Docker Hub. En cas de 429 en local,
+`docker login` (un compte gratuit relève la limite).
+
 ## Composer et versions
 
 ### `composer@update` ne prend pas la nouvelle version du devkit
