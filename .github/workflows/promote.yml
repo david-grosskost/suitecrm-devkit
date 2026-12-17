@@ -50,6 +50,12 @@ defaults:
   run:
     shell: bash
 
+# Docker Hub images through Google's mirror (DOCKER_HUB_MIRROR, read by the
+# devkit's .make/scripts/lib.sh): GitHub's machines share their addresses, and
+# Docker Hub limits anonymous pulls per address (429 Too Many Requests).
+env:
+  DOCKER_HUB_MIRROR: mirror.gcr.io/
+
 jobs:
   promote:
     runs-on: ubuntu-latest
@@ -103,8 +109,19 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       # The devkit version of the project (composer.lock), for deploy/server.sh.
+      # PHP and Composer of GitHub's machine: the project's Makefile would pull
+      # composer:2 from Docker Hub, which limits GitHub's shared addresses (429).
+      - name: Set up PHP and Composer
+        uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # 2.40.0
+        with:
+          php-version: '8.4'
+          tools: composer
+          coverage: none
+
       - name: Install the devkit
-        run: make
+        env:
+          COMPOSER_ROOT_VERSION: dev-main
+        run: composer install --no-interaction --no-progress
 
       - name: Configure SSH
         env:

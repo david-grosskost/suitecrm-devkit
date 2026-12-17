@@ -39,6 +39,12 @@ defaults:
   run:
     shell: bash
 
+# Docker Hub images through Google's mirror (DOCKER_HUB_MIRROR, read by the
+# devkit's .make/scripts/lib.sh): GitHub's machines share their addresses, and
+# Docker Hub limits anonymous pulls per address (429 Too Many Requests).
+env:
+  DOCKER_HUB_MIRROR: mirror.gcr.io/
+
 jobs:
   scan:
     runs-on: ubuntu-latest
@@ -69,8 +75,19 @@ jobs:
           echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
           docker pull --quiet "$IMAGE"
 
+      # PHP and Composer of GitHub's machine: the project's Makefile would pull
+      # composer:2 from Docker Hub, which limits GitHub's shared addresses (429).
+      - name: Set up PHP and Composer
+        uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # 2.40.0
+        with:
+          php-version: '8.4'
+          tools: composer
+          coverage: none
+
       - name: Install the devkit
-        run: make
+        env:
+          COMPOSER_ROOT_VERSION: dev-main
+        run: composer install --no-interaction --no-progress
 
       # Same rule as at the release: blocking only for a critical, fixable
       # vulnerability of the system packages. The verdict is kept for the end:

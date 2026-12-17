@@ -23,12 +23,31 @@ concurrency:
   group: ${{ github.workflow }}-regression-${{ github.ref }}
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
+# Docker Hub images through Google's mirror (DOCKER_HUB_MIRROR, read by the
+# devkit's .make/scripts/lib.sh): GitHub's machines share their addresses, and
+# Docker Hub limits anonymous pulls per address (429 Too Many Requests).
+env:
+  DOCKER_HUB_MIRROR: mirror.gcr.io/
+
 jobs:
   regression:
     runs-on: ubuntu-latest
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      # Every pull of Docker itself through Google's mirror: the images of the
+      # compose files (Traefik, MariaDB, phpMyAdmin, Mailpit) and the Dockerfile's
+      # FROM, which DOCKER_HUB_MIRROR does not reach. Docker falls back to
+      # Docker Hub for an image the mirror lacks.
+      - name: Docker Hub through mirror.gcr.io
+        run: |
+          set -euo pipefail
+          config=/etc/docker/daemon.json
+          current="$(sudo cat "$config" 2>/dev/null || echo '{}')"
+          jq '. + {"registry-mirrors": ["https://mirror.gcr.io"]}' <<< "$current" | sudo tee "$config" >/dev/null
+          sudo systemctl restart docker
+          docker info --format 'Miroirs : {{.RegistryConfig.Mirrors}}'
 
       # The same reverse proxy as on a developer machine: the project's
       # containers join its network and Traefik serves *.dev.localhost.
@@ -38,8 +57,19 @@ jobs:
           cd "$RUNNER_TEMP/reverse-proxy"
           make app@install
 
+      # PHP and Composer of GitHub's machine: the project's Makefile would pull
+      # composer:2 from Docker Hub, which limits GitHub's shared addresses (429).
+      - name: Set up PHP and Composer
+        uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # 2.40.0
+        with:
+          php-version: '8.4'
+          tools: composer
+          coverage: none
+
       - name: Install the devkit
-        run: make
+        env:
+          COMPOSER_ROOT_VERSION: dev-main
+        run: composer install --no-interaction --no-progress
 
       # Local instance: .env.local and its passwords are generated, SuiteCRM
       # is installed with the extensions installed by default.

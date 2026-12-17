@@ -28,6 +28,33 @@ en tête du fichier du workflow.
 | `scan.yml` | planifié (hebdomadaire), ou à la demande | rescanne l'image de la dernière version (ou d'une version donnée) : échoue, et GitHub l'envoie par e-mail, sur une faille critique corrigeable du système ; rapport `scan-report` pour le suite-manager |
 | `zap.yml` | planifié (hebdomadaire) | scan passif OWASP ZAP d'une instance en ligne ; échoue sur une alerte à haut risque |
 
+## Sans Docker Hub
+
+Les machines de GitHub partagent leurs adresses, et Docker Hub limite les téléchargements
+anonymes par adresse : un workflow pouvait tomber au hasard sur « authentication required »
+ou « 429 Too Many Requests » (« Supprimer une démo », 16 décembre 2026). Depuis la v0.40.0 :
+
+- **Le devkit s'installe sans Docker** : l'étape « Install the devkit » prend le PHP 8.4 et
+  le Composer de la machine de GitHub (`shivammathur/setup-php`), puis
+  `composer install`. Le `Makefile` du projet ne télécharge donc plus `composer:2`.
+- **Les images des outils** (`.make/scripts/lib.sh` : PHP, Composer, Node.js, hadolint,
+  Trivy, ZAP, alpine) viennent du miroir de Google, `mirror.gcr.io`, qui sert les mêmes
+  images, digests compris, sans cette limite. Les workflows posent
+  `DOCKER_HUB_MIRROR=mirror.gcr.io/` ; sur un poste, la variable est vide et rien ne
+  change.
+- **Les images que Docker tire lui-même** passent aussi par le miroir : dans
+  `regression.yml`, Docker est réglé pour (`registry-mirrors` : Traefik, MariaDB,
+  phpMyAdmin, Mailpit et les `FROM` du Dockerfile) ; dans `release.yml`, BuildKit (les
+  `FROM` de l'image publiée). Une image absente du miroir est alors prise sur Docker Hub.
+
+Les images de `ghcr.io` (celles des projets) et de `mcr.microsoft.com` (Playwright) ne sont
+pas concernées. Une nouvelle image d'outil, ou une nouvelle version, se vérifie sur le
+miroir avant d'être ajoutée : `docker manifest inspect mirror.gcr.io/library/php:8.4-cli`
+(`library/` pour les images officielles ; `@sha256:…` pour une image épinglée).
+
+Les serveurs ne sont pas concernés : `deploy/server.sh` y tire MariaDB, phpMyAdmin et
+Mailpit depuis Docker Hub, rarement, depuis une adresse fixe.
+
 ## Contrôles obligatoires
 
 La règle de `main` de chaque dépôt exige que les contrôles passent avant le merge (voir
@@ -42,14 +69,16 @@ La règle de `main` de chaque dépôt exige que les contrôles passent avant le 
 
 `regression.yml` installe tout comme sur un poste, sur le runner :
 
-1. clone de [reverse-proxy](https://github.com/david-grosskost/reverse-proxy) et
+1. Docker réglé pour tirer les images de Docker Hub par `mirror.gcr.io` (voir « Sans
+   Docker Hub ») ;
+2. clone de [reverse-proxy](https://github.com/david-grosskost/reverse-proxy) et
    `make app@install` (Traefik, certificat local, réseau `proxy`) ;
-2. `make` puis `make app@install` dans le projet : image construite, SuiteCRM installé,
-   mots de passe générés ;
-3. installation de **toutes** les extensions du catalogue de l'image (`packages.php install`),
+3. `composer install` (le devkit), puis `make app@install` dans le projet : image
+   construite, SuiteCRM installé, mots de passe générés ;
+4. installation de **toutes** les extensions du catalogue de l'image (`packages.php install`),
    pas seulement celles installées d'office ;
-4. `make db@seed` (désactivable : `with: { seed: false }`) ;
-5. `make test@regression`.
+5. `make db@seed` (désactivable : `with: { seed: false }`) ;
+6. `make test@regression`.
 
 En cas d'échec, les dernières lignes des logs du conteneur et de `suitecrm.log` sont
 affichées. Compter 10 à 15 minutes.
