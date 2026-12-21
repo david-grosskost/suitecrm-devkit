@@ -1,0 +1,192 @@
+# A copy of a demo for the support, run by
+# make app@install DATA=demo DEMO=<demo> (scripts/support/copy.sh) through the
+# core's « Copie d'une démo pour le support » workflow:
+#   jobs:
+#     copy:
+#       uses: david-grosskost/suitecrm-devkit/.github/workflows/support-copy-demo.yml@vX.Y.Z
+#       with:
+#         demo: ${{ inputs.demo }}                     # as at its creation
+#         recipient: ${{ inputs.recipient }}           # public age key of the computer
+#         server_host: ${{ inputs.server_host }}       # optional, from the suite-manager
+#         server_host_key: ${{ inputs.server_host_key }}
+#       secrets: inherit
+#
+# The same as support-copy.yml, for a demo: in the environment demo, without
+# reviewer (a demo holds what a prospect typed, never a client's production);
+# each copy stays in the history of Actions (who, when). The demo is only read.
+# 1. On the demo's server: server.sh capture (database, custom/, upload/,
+#    config_override.php), never its secrets.
+# 2. Encrypted on this runner with age for the given public key: only the
+#    computer holding its private part can read it.
+# 3. Kept one day as an artifact of this run (support-demo-<name>-<run>),
+#    then deleted by GitHub. The plain copy never leaves the runner.
+#
+# The server: the environment's (DEPLOY_HOST), or the one chosen in the
+# suite-manager (server_host and server_host_key), as for the other demo
+# workflows. Settings: those of deploy.yml for the environment demo.
+name: Copy a demo for the support
+
+on:
+  workflow_call:
+    inputs:
+      demo:
+        description: Name of the client of the demo (as in deploy.yml)
+        type: string
+        required: true
+      recipient:
+        description: Public age key of the computer, age1… (sent by make app@install DATA=demo)
+        type: string
+        required: true
+      server_host:
+        description: Server of the demo, from the suite-manager (empty, the environment's DEPLOY_HOST)
+        type: string
+        default: ""
+      server_host_key:
+        description: Its SSH public key, a known_hosts line without the host (with server_host)
+        type: string
+        default: ""
+    secrets:
+      DEPLOY_SSH_KEY:
+        required: true
+
+defaults:
+  run:
+    shell: bash
+
+# Docker Hub images through Google's mirror (DOCKER_HUB_MIRROR, read by the
+# devkit's .make/scripts/lib.sh).
+env:
+  DOCKER_HUB_MIRROR: mirror.gcr.io/
+
+jobs:
+  copy:
+    runs-on: ubuntu-latest
+    environment:
+      name: demo
+    # Never during a deployment, a configuration or a deletion of the same demo.
+    concurrency:
+      group: deploy-${{ github.repository }}-${{ inputs.demo }}
+      cancel-in-progress: false
+    permissions:
+      contents: read
+    env:
+      DEMO: ${{ inputs.demo }}
+      RECIPIENT: ${{ inputs.recipient }}
+      ENV_APP_SLUG: ${{ vars.APP_SLUG }}
+      DEPLOY_HOST: ${{ inputs.server_host || vars.DEPLOY_HOST }}
+      SERVER_HOST: ${{ inputs.server_host }}
+      SERVER_HOST_KEY: ${{ inputs.server_host_key }}
+      DEPLOY_USER: ${{ vars.DEPLOY_USER }}
+    steps:
+      - name: Check the settings
+        run: |
+          failed=0
+          error () { echo "::error::$*"; failed=1; }
+          for key in ENV_APP_SLUG DEPLOY_HOST DEPLOY_USER; do
+            [ -n "${!key}" ] || error "variable ${key#ENV_} manquante (environnement demo ou dépôt)"
+          done
+
+          # Same rule as deploy.yml.
+          name="$(printf '%s' "$DEMO" | LC_ALL=C.UTF-8 iconv -f UTF-8 -t ASCII//TRANSLIT \
+            | tr '[:upper:]' '[:lower:]' | sed -E 's/[^a-z0-9]+/-/g; s/^-+//; s/-+$//')"
+          name="${name#demo-}"
+          app_slug="demo-$name"
+          { [ -n "$name" ] && [ "${#app_slug}" -le 40 ]; } || error "nom de démo invalide : « $DEMO »"
+          [ "$app_slug" != "$ENV_APP_SLUG" ] || error "$app_slug est la démo du projet lui-même"
+
+          [[ $RECIPIENT =~ ^age1[0-9a-z]{58}$ ]] \
+            || error "clé publique invalide : attendu age1… (lancer plutôt make app@install DATA=demo DEMO=…)"
+          if [ -n "$SERVER_HOST$SERVER_HOST_KEY" ]; then
+            [[ $SERVER_HOST =~ ^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$ ]] || error "server_host invalide : « $SERVER_HOST »"
+            [[ $SERVER_HOST_KEY =~ ^(ssh-ed25519|ecdsa-sha2-nistp(256|384|521)|ssh-rsa)\ [A-Za-z0-9+/]+={0,3}$ ]] \
+              || error "server_host_key invalide (attendu : ssh-ed25519 AAAA…)"
+          fi
+          [ "$failed" = 0 ] || exit 1
+          {
+            echo "APP_SLUG=$app_slug"
+            echo "TARGET=$DEPLOY_USER@$DEPLOY_HOST"
+            echo "REMOTE_DIR=/srv/suitecrm/$app_slug"
+            echo "ARTIFACT=support-$app_slug-$GITHUB_RUN_ID"
+          } >> "$GITHUB_ENV"
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      # The devkit version of the project (composer.lock), for deploy/server.sh.
+      - name: Set up PHP and Composer
+        uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # 2.40.0
+        with:
+          php-version: '8.4'
+          tools: composer
+          coverage: none
+
+      - name: Install the devkit
+        env:
+          COMPOSER_ROOT_VERSION: dev-main
+        run: composer install --no-interaction --no-progress
+
+      - name: Configure SSH
+        env:
+          DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          DEPLOY_KNOWN_HOSTS: ${{ inputs.server_host_key != '' && format('{0} {1}', inputs.server_host, inputs.server_host_key) || vars.DEPLOY_KNOWN_HOSTS }}
+        run: |
+          [ -n "$DEPLOY_KNOWN_HOSTS" ] || { echo "::error::variable DEPLOY_KNOWN_HOSTS manquante"; exit 1; }
+          install -m 700 -d ~/.ssh
+          printf '%s\n' "$DEPLOY_KNOWN_HOSTS" > ~/.ssh/known_hosts
+          ( umask 077 && printf '%s\n' "$DEPLOY_SSH_KEY" > ~/.ssh/id_ed25519 )
+
+      # The devkit's server.sh, beside the demo's own (which may be older):
+      # removed with the capture.
+      - name: Capture ${{ env.APP_SLUG }}
+        run: |
+          # shellcheck disable=SC2029 # expanded here on purpose: checked values
+          ssh "$TARGET" "test -f '$REMOTE_DIR/.env.local'" \
+            || { echo "::error::pas de démo $APP_SLUG sur $DEPLOY_HOST"; exit 1; }
+          devkit=vendor/david-grosskost/suitecrm-devkit
+          scp -q "$devkit/deploy/server.sh" "$TARGET:$REMOTE_DIR/server-capture.sh"
+          # shellcheck disable=SC2029 # expanded here on purpose: checked values
+          ssh "$TARGET" "bash '$REMOTE_DIR/server-capture.sh' capture"
+          ( umask 077 && mkdir -p "$RUNNER_TEMP/capture" )
+          scp -q "$TARGET:$REMOTE_DIR/capture/db.sql.gz" "$TARGET:$REMOTE_DIR/capture/files.tar.gz" "$RUNNER_TEMP/capture/"
+          # shellcheck disable=SC2029 # expanded here on purpose: checked values
+          ssh "$TARGET" "rm -rf '$REMOTE_DIR/capture' '$REMOTE_DIR/server-capture.sh'"
+
+      - name: Encrypt the copy for the computer
+        run: |
+          sudo apt-get install -y -qq age >/dev/null
+          printf '%s\n' "la démo $APP_SLUG ($(date -u +%Y-%m-%dT%H:%MZ))" > "$RUNNER_TEMP/capture/source"
+          mkdir -p "$RUNNER_TEMP/out"
+          tar -C "$RUNNER_TEMP/capture" -cf - db.sql.gz files.tar.gz source \
+            | age -r "$RECIPIENT" -o "$RUNNER_TEMP/out/$ARTIFACT.tar.age"
+          rm -rf "$RUNNER_TEMP/capture"
+          echo "Copie chiffrée : $(du -h "$RUNNER_TEMP/out/$ARTIFACT.tar.age" | cut -f1)"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ env.ARTIFACT }}
+          path: ${{ runner.temp }}/out/${{ env.ARTIFACT }}.tar.age
+          retention-days: 1
+          if-no-files-found: error
+
+      - name: Summary
+        if: always()
+        run: |
+          if [ "${{ job.status }}" = success ]; then
+            {
+              echo "✅ Copie de la démo $APP_SLUG, chiffrée pour l'ordinateur de la clé \`${RECIPIENT:0:16}…\`"
+              echo ""
+              echo "Téléchargée et installée par \`make app@install DATA=demo DEMO=…\` ; artefact \`$ARTIFACT\` gardé **un jour**."
+              echo "Dès que le problème est compris : \`make app@uninstall\`. La démo n'a pas été modifiée."
+            } >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "❌ Copie non faite : voir les étapes. La démo n'a pas été modifiée." >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      # Whatever happened: no plain copy left behind.
+      - name: Remove the captures and the SSH key
+        if: always()
+        run: |
+          if [ -n "${TARGET:-}" ] && [ -f ~/.ssh/id_ed25519 ]; then
+            # shellcheck disable=SC2029 # expanded here on purpose: checked values
+            ssh "$TARGET" "rm -rf '$REMOTE_DIR/capture' '$REMOTE_DIR/server-capture.sh'" || true
+          fi
+          rm -rf "$RUNNER_TEMP/capture" "$RUNNER_TEMP/out" ~/.ssh/id_ed25519

@@ -9,8 +9,14 @@ APP_ENV ?=
 SERVICE ?= app
 # make app@install DATA=prod: the local instance with a copy of the client's
 # production (« Copie pour le support » workflow of the project).
+# make app@install DATA=demo DEMO=atelier-martin, in the core: with a copy of
+# that demo (« Copie d'une démo pour le support »); DEMO_HOST and DEMO_HOST_KEY,
+# its server when it is not the environment demo's (given by the suite-manager).
 DATA ?=
-export APP_ENV SERVICE DATA
+DEMO ?=
+DEMO_HOST ?=
+DEMO_HOST_KEY ?=
+export APP_ENV SERVICE DATA DEMO DEMO_HOST DEMO_HOST_KEY
 
 .PHONY: app@check app@install app@start app@stop app@restart app@status app@logs app@update app@repair app@config app@uninstall
 

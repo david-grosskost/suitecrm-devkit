@@ -172,8 +172,8 @@ compose () {
 # Project directory as Docker Desktop understands it: F:/projects/... under Git Bash.
 host_pwd () { pwd -W 2>/dev/null || pwd; }
 
-# Copies of a production (make app@install DATA=prod): the age key of this computer, and the
-# working files of an import, in .tools/ (never committed).
+# Copies for the support (make app@install DATA=prod, or DATA=demo DEMO=<demo>): the age key of
+# this computer, and the working files of an import, in .tools/ (never committed).
 SUPPORT_DIR=".tools/support"
 SUPPORT_KEY="$SUPPORT_DIR/age-key.txt"
 # Small image with the tools of the support copies, installed on the fly.
@@ -188,6 +188,34 @@ SUPPORT_IMAGE="$(hub_image alpine:3.22)"
 support_tools () {
   MSYS_NO_PATHCONV=1 docker run --rm -i -v "$(host_pwd):/app" -w /app "$SUPPORT_IMAGE" \
     sh -ec "apk add -q --no-cache age unzip >/dev/null; $1; chown -R $(id -u):$(id -g) /app/$SUPPORT_DIR 2>/dev/null || true"
+}
+
+# The workflow of a support copy: DATA=prod, the client's production
+# (« Copie pour le support »); DATA=demo, a demo of the core (« Copie d'une
+# démo pour le support »).
+support_workflow () {
+  case "${DATA:-}" in
+    prod) echo support-copy.yml ;;
+    demo) echo support-copy-demo.yml ;;
+    *) die "app@install : DATA=${DATA:-} inconnu (DATA=prod ou DATA=demo DEMO=<démo>)" ;;
+  esac
+}
+
+# Checks, before anything is installed, that a support copy can be asked:
+# gh installed, signed in, and the project's workflow reachable (access to the
+# repository). Prints the gh command to use.
+support_gh () {
+  local gh workflow label="app@install DATA=${DATA:-}"
+  workflow="$(support_workflow)" || exit 1
+  gh="$(tool gh)" \
+    || die "$label : gh (GitHub CLI) introuvable. L'installer : winget install --id GitHub.cli (Windows), ou make git@gh ; puis rouvrir le terminal"
+  "$gh" auth status >/dev/null 2>&1 \
+    || die "$label : gh n'est pas connecté à GitHub. Lancer une fois : $gh auth login --web"
+  "$gh" repo view --json name >/dev/null 2>&1 \
+    || die "$label : pas d'accès à ce dépôt dans GitHub avec le compte de gh ($("$gh" api user --jq .login 2>/dev/null || echo '?'))"
+  "$gh" workflow view "$workflow" >/dev/null 2>&1 \
+    || die "$label : ce projet n'a pas le workflow $workflow (devkit à jour ? pour une démo : dans suitecrm-core)"
+  echo "$gh"
 }
 
 # Runs a PHP command of the project (vendor/bin/...) in a throwaway container.

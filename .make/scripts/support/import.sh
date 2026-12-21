@@ -1,27 +1,29 @@
 #!/usr/bin/env bash
-# Puts a copy of the client's production (support/copy.sh) in place of the
-# local instance's data, to reproduce a problem on this computer:
+# Puts a copy for the support (support/copy.sh: a client's production, or a
+# demo of the core) in place of the local instance's data, to reproduce a
+# problem on this computer:
 # 1. decrypted with the key of this computer: its database (db.sql.gz) and
 #    files (custom/, upload/, config_override.php), never its secrets;
 # 2. database and files replaced, extensions installed again from the local
 #    image, caches emptied, quick repair. Emails stay in the local Mailpit.
-# The accounts and passwords are those of the production. Real data of a
+# The accounts and passwords are those of the copied instance. Real data of a
 # client: removed with make app@uninstall once the problem is understood.
 #
 # @param FILE The encrypted copy (.age), inside the project
 set -euo pipefail
 . "$(dirname "$0")/../lib.sh"
 
-load_env "app@install DATA=prod"
-require_app_env "app@install DATA=prod" local
+label="app@install DATA=${DATA:-prod}"
+load_env "$label"
+require_app_env "$label" local
 
 app="${APP_SLUG:?APP_SLUG manquant dans .env}-app"
 db="$APP_SLUG-db"
 for container in "$app" "$db"; do
   [ "$(docker inspect -f '{{.State.Running}}' "$container" 2>/dev/null)" = true ] \
-    || die "app@install DATA=prod : conteneur $container arrêté"
+    || die "$label : conteneur $container arrêté"
 done
-[ -f "${FILE:-}" ] || die "app@install DATA=prod : copie introuvable : ${FILE:-}"
+[ -f "${FILE:-}" ] || die "$label : copie introuvable : ${FILE:-}"
 
 # Decrypted inside the project (the throwaway container sees it there),
 # removed at the end.
@@ -31,10 +33,10 @@ mkdir -p "$work"
 trap 'rm -rf "$work"' EXIT
 info "Déchiffrement de la copie…"
 support_tools "age -d -i '/app/$SUPPORT_KEY' '/app/$FILE' | tar -C '/app/$work' -xf -" \
-  || die "app@install DATA=prod : copie illisible avec la clé de cet ordinateur"
+  || die "$label : copie illisible avec la clé de cet ordinateur"
 for part in db.sql.gz files.tar.gz; do
-  [ -f "$work/$part" ] || die "app@install DATA=prod : $part absent de la copie"
-  gzip -t "$work/$part" || die "app@install DATA=prod : $part abîmé"
+  [ -f "$work/$part" ] || die "$label : $part absent de la copie"
+  gzip -t "$work/$part" || die "$label : $part abîmé"
 done
 source_name="$(cat "$work/source" 2>/dev/null || echo "?")"
 
@@ -66,9 +68,9 @@ compose start cron
 
 cat <<MSG
 
-  Copie de la prod « $source_name » en place : https://${APP_HOST:-$APP_SLUG.dev.localhost}
-  - comptes et mots de passe de la prod ; un administrateur à soi : make user@create
+  Copie de « $source_name » en place : https://${APP_HOST:-$APP_SLUG.dev.localhost}
+  - comptes et mots de passe de l'instance copiée ; un administrateur à soi : make user@create
   - e-mails dans le Mailpit local, jamais envoyés
-  - vraies données d'un client : « make app@uninstall » dès que le problème est compris
+  - données d'un client ou d'un prospect : « make app@uninstall » dès que le problème est compris
 
 MSG

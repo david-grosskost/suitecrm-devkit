@@ -63,9 +63,24 @@ make app@install DATA=prod
 Installe l'instance comme d'habitude, puis y met une copie de la prod du client, avec ses
 vraies données : pour reproduire un problème sur son poste, sans accès au serveur ni
 attente de personne (détail : [workflows](workflows.md#support-dun-client)). Une fois pour
-toutes avant : `make git@gh`, puis `.tools/bin/gh auth login`. Comptes et mots de passe :
-ceux de la prod (`make user@create` donne un administrateur à soi) ; les e-mails restent
-dans le Mailpit local. Dès que le problème est compris : `make app@uninstall`.
+toutes avant : GitHub CLI (`winget install --id GitHub.cli`, ou `make git@gh`), puis
+`gh auth login --web`. `gh` est vérifié **avant** l'installation : s'il manque, s'il n'est
+pas connecté ou s'il n'a pas accès au dépôt, la commande le dit et s'arrête. Comptes et mots
+de passe : ceux de la prod (`make user@create` donne un administrateur à soi) ; les e-mails
+restent dans le Mailpit local. Dès que le problème est compris : `make app@uninstall`.
+
+### Une démo en local (support)
+
+Dans le dépôt du core :
+
+```bash
+make app@install DATA=demo DEMO=atelier-martin
+```
+
+Le même parcours pour une démo (`DEMO` : son nom, comme dans son adresse
+`demo-atelier-martin.<domaine>`). Si elle n'est pas sur le serveur de l'environnement
+`demo`, `DEMO_HOST=<serveur> DEMO_HOST_KEY="ssh-ed25519 AAAA…"` : le Suite Manager donne la
+commande complète (« Installer en local » sur la fiche de la démo).
 
 ## db : la base de l'instance
 
