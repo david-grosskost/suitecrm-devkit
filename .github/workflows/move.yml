@@ -316,7 +316,9 @@ jobs:
       - name: Keep ${{ env.APP_SLUG }} stopped on ${{ vars.DEPLOY_HOST }}
         run: |
           # shellcheck disable=SC2029 # expanded here on purpose: checked values
-          ssh "$TARGET" "MOVE_TO='$NEW_HOST' bash '$REMOTE_DIR/server-move.sh' move-done && rm -f '$REMOTE_DIR/server-move.sh'"
+          # The devkit's server.sh stays as the instance's: the old one may not
+          # know retire, run on this server once all is well.
+          ssh "$TARGET" "MOVE_TO='$NEW_HOST' bash '$REMOTE_DIR/server-move.sh' move-done && mv -f '$REMOTE_DIR/server-move.sh' '$REMOTE_DIR/server.sh'"
 
       # The old server answers 404 for the address (its instance is stopped):
       # waits until the address leads to the new one (one minute of life).

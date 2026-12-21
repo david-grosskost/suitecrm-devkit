@@ -20,6 +20,7 @@ en tête du fichier du workflow.
 | `deploy.yml` | à la demande, ou après une release | déploie une version sur un serveur en SSH ; sauvegarde le serveur avant, lance le smoke test après, remet la version précédente en cas d'échec |
 | `seed.yml` | à la demande | charge les données de démo dans une démo déployée ; refusé en production |
 | `demo-configure.yml` | à la demande, après `deploy.yml` | prépare une démo pour un client : extensions, administrateurs (commercial et prospect), logo |
+| `demo-extensions.yml` | à la demande, depuis le Suite Manager | ajoute des extensions du catalogue de l'image à une démo existante, et rien d'autre (ni administrateurs, ni mot de passe, ni logo) |
 | `demo-delete.yml` | à la demande | supprime une démo pour un client, ou le staging d'un client, données comprises, après confirmation par son nom |
 | `staging-refresh.yml` | à la demande, après `deploy.yml` en staging | recopie la prod d'un client dans son staging (approbation de la prod), la prod n'est que lue |
 | `support-copy.yml` | `make app@install DATA=prod` | copie de la prod d'un client, chiffrée pour un seul ordinateur, gardée un jour (environnement `support`, sans approbation) |
@@ -229,6 +230,13 @@ déploiement à l'autre).
 Le logo est une adresse https (PNG, JPEG ou GIF, 2 Mo au plus) : le workflow le télécharge
 et le vérifie avant de toucher au serveur, SuiteCRM le vérifie de nouveau et le pose.
 
+`demo-extensions.yml` ajoute des extensions à une démo déjà prête (« Ajouter des
+extensions » du Suite Manager) : seulement `server.sh extensions`, après avoir vérifié
+qu'elles sont toutes au catalogue de l'image de la démo. Il ne reçoit que la clé de
+déploiement : il ne peut toucher ni aux administrateurs (un `demo-configure.yml` sans
+empreinte donnerait un nouveau mot de passe au prospect), ni au logo, ni aux données. Une
+extension déjà installée est passée.
+
 `demo-delete.yml` supprime la démo, ses conteneurs, son dossier et ses données, après
 confirmation : l'entrée `confirm` doit redonner le nom de la démo (`demo-cyclo-simon`).
 Jamais la démo du projet lui-même, jamais une production. Pas de sauvegarde avant : les
@@ -435,7 +443,15 @@ cd /srv/suitecrm/<instance> && bash server.sh retire <instance>
 ```
 
 Refusé si l'instance n'a pas déménagé (`MOVED_TO`) ou si elle tourne ; données comprises,
-après confirmation par son nom. Les données sont sur le nouveau serveur et dans les
+après confirmation par son nom. Depuis la v0.42.1, le déménagement laisse à l'ancienne
+instance le `server.sh` du devkit qui l'a déménagée, qui connaît `retire`. Pour une
+instance déménagée avec la v0.42.0, le sien est l'ancien : prendre d'abord celui du
+devkit :
+
+```bash
+cd /srv/suitecrm/<instance> && curl -fsSL -o server.sh https://raw.githubusercontent.com/david-grosskost/suitecrm-devkit/v0.42.1/deploy/server.sh
+```
+ Les données sont sur le nouveau serveur et dans les
 sauvegardes `pre-move` et `post-move`.
 
 ### Les échecs
@@ -455,7 +471,8 @@ sauvegardes `pre-move` et `post-move`.
   - **DNS** : l'adresse et `db-<adresse>` mènent-elles au nouveau serveur ?
     `make dns@point NAME=<adresse>` sur le nouveau serveur (dépôt server) ;
   - **marque `MOVED_TO`** : l'ancienne instance est arrêtée mais pas marquée ; la marquer :
-    `cd /srv/suitecrm/<instance> && MOVE_TO=<nouveau serveur> bash server-move.sh move-done` ;
+    `cd /srv/suitecrm/<instance> && MOVE_TO=<nouveau serveur> bash server-move.sh move-done`,
+    puis `mv server-move.sh server.sh` ;
   - **test par l'adresse** : ouvrir l'adresse ; un navigateur peut garder l'ancienne
     quelques minutes (Chrome : le redémarrer).
   Dans tous ces cas, le Suite Manager met à jour `DEPLOY_HOST` : la prod est sur le nouveau
@@ -470,7 +487,7 @@ sauvegardes `pre-move` et `post-move`.
   le nouveau serveur depuis la bascule sont **perdues**. Sur le nouveau serveur
   `make -C /srv/server instance@stop INSTANCE=<instance>` ; sur l'ancien, retirer les
   lignes `MOVED_TO` et `MOVED_AT` de `/srv/suitecrm/<instance>/.env.local`, puis
-  `bash server-move.sh move-cancel` (ou `server.sh`, s'il est à jour) et
+  `bash server.sh move-cancel` (avec la v0.42.0 : `server-move.sh`, s'il est encore là) et
   `make -C /srv/server dns@point NAME=<adresse>` et `NAME=db-<adresse>`. `DEPLOY_HOST`
   reste l'ancien serveur.
 

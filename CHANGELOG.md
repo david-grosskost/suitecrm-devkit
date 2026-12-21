@@ -4,6 +4,41 @@ Les versions du devkit sont des tags posés à la main (voir
 [Développement](docs/developpement.md#version-et-propagation)). Ce fichier commence à la
 v0.40.0 : les versions précédentes sont décrites par les pull requests de GitHub.
 
+## v0.42.1 (à venir)
+
+**Qui est concerné** : **suitecrm-core** (devkit `@v0.42.1`), pour son nouveau workflow
+« Ajouter des extensions à une démo », lancé par le Suite Manager. Les clients peuvent
+monter à `@v0.42.1` quand ils veulent (le correctif de `retire`) : rien ne change sinon.
+
+### `demo-extensions.yml` : ajouter des extensions à une démo
+
+Un workflow réutilisable dédié, plutôt qu'un mode de `demo-configure.yml` : il ne reçoit
+que la clé de déploiement et ne fait que `server.sh extensions`, après avoir vérifié que
+toutes les extensions sont au catalogue de l'image de la démo. Il ne peut donc changer ni
+les administrateurs (un `demo-configure.yml` sans empreinte donne un nouveau mot de passe
+au prospect), ni le logo, ni les données. Même groupe de concurrence que les autres
+workflows de la même démo.
+
+```yaml
+jobs:
+  extensions:
+    permissions: {}
+    uses: david-grosskost/suitecrm-devkit/.github/workflows/demo-extensions.yml@v0.42.1
+    with:
+      demo: ${{ inputs.client }}
+      extensions: ${{ inputs.extensions }}
+      server_host: ${{ inputs.server_host }}
+      server_host_key: ${{ inputs.server_host_key }}
+    secrets: inherit
+```
+
+### `retire` après un déménagement
+
+`move.yml` effaçait le `server.sh` du devkit après `move-done` : l'ancienne instance
+gardait le sien, qui pouvait ne pas connaître `retire`. Il le garde maintenant comme
+`server.sh` de l'instance. Pour une instance déménagée avec la v0.42.0, prendre d'abord le
+`server.sh` de la v0.42.1 (commande dans [Workflows](docs/workflows.md)).
+
 ## v0.42.0 (à venir)
 
 **Qui est concerné** : **le modèle client (suitecrm-client-template) et les clients**
