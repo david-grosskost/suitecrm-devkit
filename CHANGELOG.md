@@ -4,7 +4,46 @@ Les versions du devkit sont des tags posés à la main (voir
 [Développement](docs/developpement.md#version-et-propagation)). Ce fichier commence à la
 v0.40.0 : les versions précédentes sont décrites par les pull requests de GitHub.
 
-## v0.43.0 (à venir)
+## v0.44.0 (à venir)
+
+**Qui est concerné** : **le modèle client et chaque client** (devkit `^0.44`, `@v0.44.0`),
+pour leur nouveau workflow « Retirer le client ». Le core n'a rien à faire. Sur chaque
+serveur, pour que le workflow oublie les sauvegardes : le dépôt `server` à jour et
+`make sudo@install` (sans lui, le workflow donne la commande à lancer à la main).
+
+### « Retirer le client » : `retire.yml`
+
+Nouveau workflow réutilisable qui efface un client des serveurs, dans l'ordre : son
+staging et ses adresses ; après l'approbation de `production`, sa prod (arrêtée puis
+supprimée, nouvelle commande `server.sh close`) et ses adresses ; une ancienne copie
+laissée par un déménagement (`MOVED_TO`) sur un autre serveur de `DEPLOY_KNOWN_HOSTS` ;
+puis, si la case « supprimer aussi les sauvegardes » est cochée (par défaut), ses
+sauvegardes et copies de secours (`make instance@forget` du dépôt `server`, sur chaque
+serveur). Chaque étape se relance. Voir `docs/workflows.md`, « Retirer un client ».
+Dans le dépôt client (`.github/workflows/retire.yml`) :
+
+```yaml
+name: Retirer le client
+on:
+  workflow_dispatch:
+    inputs:
+      confirm: {type: string, required: true}
+      forget_backups: {type: boolean, default: true}
+jobs:
+  retire:
+    permissions:
+      contents: read
+    uses: david-grosskost/suitecrm-devkit/.github/workflows/retire.yml@v0.44.0
+    with:
+      confirm: ${{ inputs.confirm }}
+      forget_backups: ${{ inputs.forget_backups }}
+    secrets: inherit
+```
+
+Rien à régler de plus : mêmes environnements et variables que le déploiement et le
+staging, `DEPLOY_KNOWN_HOSTS` du dépôt listant tous les serveurs du client.
+
+## v0.43.0
 
 **Qui est concerné** : **suitecrm-core** (devkit `^0.43`, `@v0.43.0`), pour son nouveau
 workflow « Copie d'une démo pour le support ». Les clients n'ont rien à faire : leur
