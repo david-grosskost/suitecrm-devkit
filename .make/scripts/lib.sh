@@ -254,7 +254,12 @@ playwright_run () {
   # from a devkit checkout next to the project.
   tests="$(cd "$SCRIPTS/../../tests/$1" && { pwd -W 2>/dev/null || pwd; })"
   ip="$(traefik_ip)"
-  if [ -n "$ip" ]; then
+  if [ -n "${SMOKE_IP:-}" ]; then
+    # A given server, whatever the address says (move.yml: the new server,
+    # before the address switches to it).
+    [[ $SMOKE_IP =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}$ ]] || die "SMOKE_IP invalide : $SMOKE_IP"
+    args+=(-e "HOST_RESOLVER_RULES=MAP $APP_HOST $SMOKE_IP")
+  elif [ -n "$ip" ]; then
     args+=(--network "$NETWORK" -e "HOST_RESOLVER_RULES=MAP $APP_HOST $ip")
   fi
   if [ "$APP_ENV" = local ]; then

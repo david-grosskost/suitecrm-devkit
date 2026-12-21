@@ -4,6 +4,62 @@ Les versions du devkit sont des tags posés à la main (voir
 [Développement](docs/developpement.md#version-et-propagation)). Ce fichier commence à la
 v0.40.0 : les versions précédentes sont décrites par les pull requests de GitHub.
 
+## v0.42.0 (à venir)
+
+**Qui est concerné** : **le modèle client (suitecrm-client-template) et les clients**
+(Cyclo Simon, LudoGeek). Ils montent le devkit (`composer.json` et `@v0.42.0`) et ajoutent
+un workflow « Déménager » qui appelle `move.yml` (lancé par le Suite Manager, bouton
+« Modifier l'emplacement sur les serveurs ») :
+
+```yaml
+on:
+  workflow_dispatch:
+    inputs:
+      environment: {type: choice, options: [production, staging], required: true}
+      confirm: {type: string, required: true}
+      server_host: {type: string, required: true}
+      server_host_key: {type: string, required: true}
+jobs:
+  move:
+    permissions:
+      contents: read
+    uses: david-grosskost/suitecrm-devkit/.github/workflows/move.yml@v0.42.0
+    with:
+      environment: ${{ inputs.environment }}
+      confirm: ${{ inputs.confirm }}
+      server_host: ${{ inputs.server_host }}
+      server_host_key: ${{ inputs.server_host_key }}
+    secrets: inherit
+```
+
+Rien d'autre ne change pour eux : sans « Déménager », tout marche comme avant.
+
+### `move.yml` : déménager une prod ou un staging
+
+- **Prod** (approbation de la prod) : sauvegarde `pre-move` de l'ancien serveur ; même
+  version installée sur le nouveau, avec le `.env.local` de l'ancien (mêmes mots de passe),
+  pas encore exposée ; coupure courte : arrêt, capture complète (base, `custom/`,
+  `upload/`, `config_override.php`), restauration sur le nouveau serveur, test de fumée,
+  bascule de l'adresse, test par l'adresse. L'ancienne instance reste arrêtée, marquée
+  `MOVED_TO`, jamais supprimée. Un échec avant la bascule remet tout comme avant.
+- **Staging** : supprimé sur l'ancien serveur, recréé sur le nouveau, puis rempli d'une
+  copie de la prod (approbation de la prod).
+- Le workflow ne change pas `DEPLOY_HOST` : le Suite Manager le fait une fois le
+  déménagement réussi.
+
+### `server.sh` : les commandes du déménagement
+
+`move-prepare`, `move-out`, `move-in` (nouveau mode de restauration : rien retiré, aucun
+mot de passe changé), `move-cancel`, `move-done`, `move-discard`, et `retire` pour
+supprimer plus tard l'ancienne instance. `deploy` refuse une prod marquée `MOVED_TO`.
+
+### Test de fumée sur un serveur donné
+
+`SMOKE_IP=<adresse IP> make test@smoke` teste l'instance sur ce serveur, quoi que dise le
+DNS (le nouveau serveur, avant la bascule).
+
+Voir [Workflows GitHub](docs/workflows.md#déménager-une-instance).
+
 ## v0.41.0 (à venir)
 
 **Qui est concerné** :

@@ -1,0 +1,663 @@
+# Move of a client's production or staging to another server (« Déménager »),
+# called by the client project's « Déménager » workflow (launched by the
+# suite-manager, which knows the servers):
+#   jobs:
+#     move:
+#       uses: david-grosskost/suitecrm-devkit/.github/workflows/move.yml@vX.Y.Z
+#       with:
+#         environment: production        # or staging
+#         confirm: cyclo-simon           # the instance's APP_SLUG, typed again
+#         server_host: vps-ovh.example.com         # the new server
+#         server_host_key: ssh-ed25519 AAAA…       # its SSH key (known_hosts line without the host)
+#       secrets: inherit
+#
+# The old server is the DEPLOY_HOST of the environment. This workflow NEVER
+# changes DEPLOY_HOST: the suite-manager sets it to the new server (with its
+# line in DEPLOY_KNOWN_HOSTS) once the move succeeded. Until then, a
+# deployment would go to the old server, where deploy refuses a moved
+# production (MOVED_TO).
+#
+# Production (environment production: waits for its reviewer's approval):
+# 1. checks: the client's key opens the new server (authorize-key.yml first),
+#    nothing of the instance there but an unfinished move, the OVH key of the
+#    DNS is set (the address must switch);
+# 2. backup of the old server (tag pre-move): no backup, no move;
+# 3. the instance's files, .env.local with its secrets included, travel
+#    through this runner (deleted at the end) to the new server, which
+#    installs the same version with the same passwords, not yet exposed
+#    (server.sh move-prepare), then a smoke test there;
+# 4. the cut: the old instance stops and its database and files are captured
+#    (server.sh move-out), then put in place on the new server (move-in:
+#    nothing removed, no password changed);
+# 5. smoke test on the new server, then the address switches (deploy/dns.sh,
+#    one minute of life), the old instance is marked MOVED_TO (stopped,
+#    never deleted: server.sh retire, later), and a smoke test by the address;
+# 6. backup of the new server (tag post-move).
+# A failure before the address switches starts the old instance again and
+# deletes the new copy: nothing changed for the client. After it switched:
+# nothing is undone automatically (docs/workflows.md, « Déménager une
+# instance »).
+#
+# Staging (no data to keep, a copy of the production): deleted on the old
+# server, deployed on the new one (same version), address switched, then,
+# in the environment production (approval), filled with a copy of the
+# production as staging-refresh.yml does.
+#
+# Settings: those of deploy.yml for the environment, plus the secrets
+# OVH_APPLICATION_KEY, OVH_APPLICATION_SECRET and OVH_CONSUMER_KEY (required
+# here). DEPLOY_SSH_KEY must open both servers.
+name: Move an instance
+
+on:
+  workflow_call:
+    inputs:
+      environment:
+        description: GitHub environment of the instance, production or staging
+        type: string
+        required: true
+      confirm:
+        description: The instance's APP_SLUG, typed again
+        type: string
+        required: true
+      server_host:
+        description: The new server, from the suite-manager
+        type: string
+        required: true
+      server_host_key:
+        description: Its SSH public key, a known_hosts line without the host
+        type: string
+        required: true
+    secrets:
+      DEPLOY_SSH_KEY:
+        required: true
+      OVH_APPLICATION_KEY:
+        required: false
+      OVH_APPLICATION_SECRET:
+        required: false
+      OVH_CONSUMER_KEY:
+        required: false
+    outputs:
+      app_slug:
+        description: The instance moved
+        value: ${{ jobs.production.outputs.app_slug || jobs.staging.outputs.app_slug }}
+      deploy_host:
+        description: Its new server, to write into DEPLOY_HOST
+        value: ${{ jobs.production.outputs.deploy_host || jobs.staging.outputs.deploy_host }}
+      version:
+        description: Version running on the new server
+        value: ${{ jobs.production.outputs.version || jobs.staging.outputs.version }}
+
+defaults:
+  run:
+    shell: bash
+
+# Docker Hub images through Google's mirror (DOCKER_HUB_MIRROR, read by the
+# devkit's .make/scripts/lib.sh): GitHub's machines share their addresses, and
+# Docker Hub limits anonymous pulls per address (429 Too Many Requests).
+env:
+  DOCKER_HUB_MIRROR: mirror.gcr.io/
+
+jobs:
+  production:
+    if: inputs.environment == 'production'
+    runs-on: ubuntu-latest
+    environment:
+      name: production
+      url: https://${{ vars.APP_HOST }}
+    # Never during a deployment, a promotion or a staging copy.
+    concurrency:
+      group: deploy-${{ github.repository }}-production
+      cancel-in-progress: false
+    permissions:
+      contents: read
+    outputs:
+      app_slug: ${{ steps.settings.outputs.app_slug }}
+      deploy_host: ${{ steps.settings.outputs.deploy_host }}
+      version: ${{ steps.servers.outputs.version }}
+    env:
+      APP_ENV: prod
+      CONFIRM: ${{ inputs.confirm }}
+      APP_SLUG: ${{ vars.APP_SLUG }}
+      APP_HOST: ${{ vars.APP_HOST }}
+      DEPLOY_HOST: ${{ vars.DEPLOY_HOST }}
+      DEPLOY_USER: ${{ vars.DEPLOY_USER }}
+      NEW_HOST: ${{ inputs.server_host }}
+      NEW_HOST_KEY: ${{ inputs.server_host_key }}
+      OVH_APPLICATION_KEY: ${{ secrets.OVH_APPLICATION_KEY }}
+      OVH_APPLICATION_SECRET: ${{ secrets.OVH_APPLICATION_SECRET }}
+      OVH_CONSUMER_KEY: ${{ secrets.OVH_CONSUMER_KEY }}
+      DNS_ZONE: ${{ vars.DNS_ZONE }}
+    steps:
+      - name: Check the settings
+        id: settings
+        run: |
+          failed=0
+          error () { echo "::error::$*"; failed=1; }
+          for key in APP_SLUG APP_HOST DEPLOY_HOST DEPLOY_USER; do
+            [ -n "${!key}" ] || error "variable $key manquante (environnement production ou dépôt)"
+          done
+          [[ $APP_SLUG =~ ^[a-z0-9][a-z0-9-]*$ ]] || error "APP_SLUG invalide : $APP_SLUG"
+          [ "$CONFIRM" = "$APP_SLUG" ] \
+            || error "confirmation : taper le nom de la prod, $APP_SLUG (reçu « $CONFIRM »)"
+          [[ $NEW_HOST =~ ^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$ ]] || error "server_host invalide : « $NEW_HOST »"
+          [[ $NEW_HOST_KEY =~ ^(ssh-ed25519|ecdsa-sha2-nistp(256|384|521)|ssh-rsa)\ [A-Za-z0-9+/]+={0,3}$ ]] \
+            || error "server_host_key invalide (attendu : ssh-ed25519 AAAA…)"
+          # The address must follow the instance: without the OVH key, it
+          # would keep leading to the old server.
+          for key in OVH_APPLICATION_KEY OVH_APPLICATION_SECRET OVH_CONSUMER_KEY; do
+            [ -n "${!key}" ] || error "secret $key manquant : l'adresse de la prod ne pourrait pas basculer"
+          done
+          [ "$failed" = 0 ] || exit 1
+
+          old_ip="$(getent ahostsv4 "$DEPLOY_HOST" | awk 'NR == 1 {print $1}')"
+          new_ip="$(getent ahostsv4 "$NEW_HOST" | awk 'NR == 1 {print $1}')"
+          [ -n "$old_ip" ] || error "adresse IP de $DEPLOY_HOST introuvable"
+          [ -n "$new_ip" ] || error "adresse IP de $NEW_HOST introuvable"
+          [ "$old_ip" != "$new_ip" ] || error "$NEW_HOST est le serveur actuel de la prod ($DEPLOY_HOST, $old_ip) : rien à déménager"
+          [ "$failed" = 0 ] || exit 1
+
+          {
+            echo "TARGET=$DEPLOY_USER@$DEPLOY_HOST"
+            echo "NEW_TARGET=$DEPLOY_USER@$NEW_HOST"
+            echo "NEW_IP=$new_ip"
+            echo "REMOTE_DIR=/srv/suitecrm/$APP_SLUG"
+          } >> "$GITHUB_ENV"
+          {
+            echo "app_slug=$APP_SLUG"
+            echo "deploy_host=$NEW_HOST"
+          } >> "$GITHUB_OUTPUT"
+          echo "Déménagement de $APP_SLUG : $DEPLOY_HOST ($old_ip) → $NEW_HOST ($new_ip)"
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      # The devkit version of the project (composer.lock), for deploy/server.sh,
+      # deploy/dns.sh and the smoke test. PHP and Composer of GitHub's machine:
+      # the project's Makefile would pull composer:2 from Docker Hub.
+      - name: Set up PHP and Composer
+        uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # 2.40.0
+        with:
+          php-version: '8.4'
+          tools: composer
+          coverage: none
+
+      - name: Install the devkit
+        env:
+          COMPOSER_ROOT_VERSION: dev-main
+        run: composer install --no-interaction --no-progress
+
+      - name: Configure SSH
+        env:
+          DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          DEPLOY_KNOWN_HOSTS: ${{ vars.DEPLOY_KNOWN_HOSTS }}
+        run: |
+          [ -n "$DEPLOY_KNOWN_HOSTS" ] || { echo "::error::variable DEPLOY_KNOWN_HOSTS manquante"; exit 1; }
+          install -m 700 -d ~/.ssh
+          { printf '%s\n' "$DEPLOY_KNOWN_HOSTS"; printf '%s %s\n' "$NEW_HOST" "$NEW_HOST_KEY"; } > ~/.ssh/known_hosts
+          ( umask 077 && printf '%s\n' "$DEPLOY_SSH_KEY" > ~/.ssh/id_ed25519 )
+
+      # Read only: nothing is changed until every check passed.
+      - name: Check both servers
+        id: servers
+        run: |
+          # shellcheck disable=SC2029 # expanded here on purpose: checked values
+          ssh "$TARGET" "test -f '$REMOTE_DIR/.env.local'" \
+            || { echo "::error::$APP_SLUG absente de $DEPLOY_HOST ($REMOTE_DIR)"; exit 1; }
+          # shellcheck disable=SC2029 # expanded here on purpose: checked values
+          state="$(ssh "$TARGET" "sed -n -e 's/^APP_VERSION=/version=/p' -e 's/^APP_ENV=/env=/p' -e 's/^MOVED_TO=/moved=/p' '$REMOTE_DIR/.env.local'; test -f /srv/server/Makefile && echo backup=yes")"
+          version="$(sed -n 's/^version=//p' <<< "$state" | tail -n 1)"
+          [ "$(sed -n 's/^env=//p' <<< "$state" | tail -n 1)" = prod ] \
+            || { echo "::error::$REMOTE_DIR n'est pas une prod"; exit 1; }
+          [ -z "$(sed -n 's/^moved=//p' <<< "$state")" ] \
+            || { echo "::error::$APP_SLUG a déjà déménagé de $DEPLOY_HOST : DEPLOY_HOST n'est pas à jour"; exit 1; }
+          [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] \
+            || { echo "::error::version en service illisible : « $version »"; exit 1; }
+          grep -qx 'backup=yes' <<< "$state" \
+            || { echo "::error::pas de /srv/server sur $DEPLOY_HOST : pas de déménagement sans sauvegarde préalable"; exit 1; }
+
+          ssh -o ConnectTimeout=20 "$NEW_TARGET" true \
+            || { echo "::error::$NEW_HOST refuse la clé de ce dépôt (ou ne répond pas) : l'autoriser d'abord (Autoriser une clé, suitecrm-core)"; exit 1; }
+          # On the new server: nothing, or the unfinished copy of an earlier
+          # move (deleted first). Anything else is never overwritten.
+          # shellcheck disable=SC2029 # expanded here on purpose: checked values
+          there="$(ssh "$NEW_TARGET" "if [ ! -e '$REMOTE_DIR' ]; then echo none
+            elif [ ! -f '$REMOTE_DIR/.env.local' ] && [ ! -e '$REMOTE_DIR/data' ]; then echo unfinished
+            elif grep -q '^MOVE_FROM=.' '$REMOTE_DIR/.env.local' && ! grep -q '^MOVED_IN_AT=.' '$REMOTE_DIR/.env.local'; then echo unfinished
+            else echo instance; fi")"
+          case "$there" in
+            none) ;;
+            unfinished) echo "DISCARD_FIRST=1" >> "$GITHUB_ENV"; echo "Copie inachevée d'un déménagement précédent sur $NEW_HOST : retirée d'abord." ;;
+            *) echo "::error::$NEW_HOST a déjà une instance $APP_SLUG ($REMOTE_DIR) : refusé, rien n'est écrasé. Si c'est l'ancienne copie d'un déménagement (MOVED_TO), la supprimer d'abord (server.sh retire)."; exit 1 ;;
+          esac
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "APP_VERSION=$version" >> "$GITHUB_ENV"
+          echo "Version en service : $version"
+
+      - name: Back up ${{ vars.DEPLOY_HOST }} before the move
+        run: |
+          log="$(mktemp)"
+          ssh "$TARGET" 'make -C /srv/server backup@run BACKUP_TAG=pre-move BACKUP_MAINTENANCE=0' 2>&1 | tee "$log"
+          snapshot="$(sed -n 's/^snapshot \([0-9a-f]*\) saved$/\1/p' "$log" | tail -n 1)"
+          echo "BACKUP_SNAPSHOT=$snapshot" >> "$GITHUB_ENV"
+
+      # From this step on, a failure before the address switches deletes the
+      # new copy (step « Put everything back »).
+      - name: Copy the instance to ${{ inputs.server_host }}
+        run: |
+          echo "NEW_COPY=1" >> "$GITHUB_ENV"
+          devkit=vendor/david-grosskost/suitecrm-devkit
+          if [ "${DISCARD_FIRST:-}" = 1 ]; then
+            # shellcheck disable=SC2029 # expanded here on purpose: checked values
+            scp -q "$devkit/deploy/server.sh" "$NEW_TARGET:$REMOTE_DIR/server.sh"
+            # shellcheck disable=SC2029 # expanded here on purpose: checked values
+            ssh "$NEW_TARGET" "cd '$REMOTE_DIR' && bash server.sh move-discard '$APP_SLUG'"
+          fi
+          # The files the old server runs, its secrets included (.env.local):
+          # the new copy keeps the same passwords. Through this runner only.
+          ( umask 077 && mkdir -p "$RUNNER_TEMP/instance" )
+          scp -q "$TARGET:$REMOTE_DIR/compose.yaml" "$TARGET:$REMOTE_DIR/compose.prod.yaml" \
+            "$TARGET:$REMOTE_DIR/.env" "$TARGET:$REMOTE_DIR/.env.local.example" \
+            "$TARGET:$REMOTE_DIR/.env.local" "$RUNNER_TEMP/instance/"
+          # shellcheck disable=SC2029 # expanded here on purpose: checked values
+          ssh "$NEW_TARGET" "mkdir -p '$REMOTE_DIR'"
+          scp -q "$RUNNER_TEMP/instance/compose.yaml" "$RUNNER_TEMP/instance/compose.prod.yaml" \
+            "$RUNNER_TEMP/instance/.env" "$RUNNER_TEMP/instance/.env.local.example" \
+            "$devkit/deploy/server.sh" "$NEW_TARGET:$REMOTE_DIR/"
+          # .env.local readable by the deploy user only, before it arrives.
+          # shellcheck disable=SC2029 # expanded here on purpose: checked values
+          ssh "$NEW_TARGET" "umask 077 && cat > '$REMOTE_DIR/.env.local'" < "$RUNNER_TEMP/instance/.env.local"
+
+      - name: Install ${{ env.APP_VERSION }} on ${{ inputs.server_host }}, not yet exposed
+        run: |
+          # shellcheck disable=SC2029 # expanded here on purpose: checked values
+          ssh "$NEW_TARGET" "MOVE_FROM='$DEPLOY_HOST' bash '$REMOTE_DIR/server.sh' move-prepare"
+
+      # Through the new server, whatever the address says (SMOKE_IP): its
+      # Traefik already holds the wildcard certificate. Before the cut: an
+      # install that does not answer stops here, the old one still serving.
+      - name: Smoke test on ${{ inputs.server_host }}, before the cut
+        run: SMOKE_IP="$NEW_IP" make test@smoke
+
+      - name: Cut ${{ env.APP_SLUG }} on ${{ vars.DEPLOY_HOST }} and capture it
+        run: |
+          # Its secrets must be those copied: unchanged since.
+          # shellcheck disable=SC2029 # expanded here on purpose: checked values
+          now="$(ssh "$TARGET" "sha256sum < '$REMOTE_DIR/.env.local'")"
+          [ "$now" = "$(sha256sum < "$RUNNER_TEMP/instance/.env.local")" ] \
+            || { echo "::error::.env.local de $DEPLOY_HOST changé pendant le déménagement : relancer"; exit 1; }
+          devkit=vendor/david-grosskost/suitecrm-devkit
+          # The devkit's server.sh, beside the old instance's own (which may be older).
+          scp -q "$devkit/deploy/server.sh" "$TARGET:$REMOTE_DIR/server-move.sh"
+          echo "CUT_STARTED=$(date +%s)" >> "$GITHUB_ENV"
+          # shellcheck disable=SC2029 # expanded here on purpose: checked values
+          ssh "$TARGET" "bash '$REMOTE_DIR/server-move.sh' move-out"
+          ( umask 077 && mkdir -p "$RUNNER_TEMP/capture" )
+          scp -q "$TARGET:$REMOTE_DIR/capture/db.sql.gz" "$TARGET:$REMOTE_DIR/capture/files.tar.gz" "$RUNNER_TEMP/capture/"
+
+      - name: Put ${{ env.APP_SLUG }} in place on ${{ inputs.server_host }}
+        run: |
+          # shellcheck disable=SC2029 # expanded here on purpose: checked values
+          ssh "$NEW_TARGET" "rm -rf '$REMOTE_DIR/capture' && mkdir -m 700 '$REMOTE_DIR/capture'"
+          scp -q "$RUNNER_TEMP/capture/db.sql.gz" "$RUNNER_TEMP/capture/files.tar.gz" "$NEW_TARGET:$REMOTE_DIR/capture/"
+          # shellcheck disable=SC2029 # expanded here on purpose: checked values
+          ssh "$NEW_TARGET" "bash '$REMOTE_DIR/server.sh' move-in"
+
+      - name: Smoke test on ${{ inputs.server_host }}, with the data
+        run: SMOKE_IP="$NEW_IP" make test@smoke
+
+      # The point of no return: from here, nothing is undone automatically.
+      - name: Point the address to ${{ inputs.server_host }}
+        run: |
+          echo "SWITCHING=1" >> "$GITHUB_ENV"
+          dns=vendor/david-grosskost/suitecrm-devkit/deploy/dns.sh
+          bash "$dns" point "$APP_HOST" "$NEW_IP"
+          echo "CUT_SECONDS=$(( $(date +%s) - CUT_STARTED ))" >> "$GITHUB_ENV"
+          bash "$dns" point "db-$APP_HOST" "$NEW_IP"
+
+      - name: Keep ${{ env.APP_SLUG }} stopped on ${{ vars.DEPLOY_HOST }}
+        run: |
+          # shellcheck disable=SC2029 # expanded here on purpose: checked values
+          ssh "$TARGET" "MOVE_TO='$NEW_HOST' bash '$REMOTE_DIR/server-move.sh' move-done && rm -f '$REMOTE_DIR/server-move.sh'"
+
+      # The old server answers 404 for the address (its instance is stopped):
+      # waits until the address leads to the new one (one minute of life).
+      - name: Smoke test by the address
+        run: |
+          for _ in $(seq 1 30); do
+            code="$(curl -s -o /dev/null -w '%{http_code}' --max-time 10 "https://$APP_HOST/" || true)"
+            case "$code" in 2??|3??) break ;; esac
+            sleep 10
+          done
+          echo "https://$APP_HOST : HTTP $code"
+          make test@smoke
+
+      - name: Back up ${{ inputs.server_host }}
+        run: |
+          # shellcheck disable=SC2016 # expanded on the server, on purpose
+          ssh "$NEW_TARGET" 'if [ -f /srv/server/Makefile ]; then
+              make -C /srv/server backup@run BACKUP_TAG=post-move BACKUP_MAINTENANCE=0
+            else
+              echo "::warning::pas de /srv/server sur le nouveau serveur : la prod n y est pas sauvegardée"
+            fi'
+
+      # Before the address switched: as if nothing happened.
+      - name: Put everything back
+        if: failure() && env.SWITCHING != '1' && env.NEW_COPY == '1'
+        run: |
+          failed=0
+          if [ -n "${CUT_STARTED:-}" ]; then
+            # shellcheck disable=SC2029 # expanded here on purpose: checked values
+            if ssh "$TARGET" "bash '$REMOTE_DIR/server-move.sh' move-cancel && rm -f '$REMOTE_DIR/server-move.sh'"; then
+              echo "OLD_RESTARTED=1" >> "$GITHUB_ENV"
+            else
+              echo "::error::$APP_SLUG n'a pas redémarré sur $DEPLOY_HOST : la prod est arrêtée, à redémarrer à la main (docs/workflows.md)"
+              failed=1
+            fi
+          fi
+          # shellcheck disable=SC2029 # expanded here on purpose: checked values
+          ssh "$NEW_TARGET" "if [ -f '$REMOTE_DIR/server.sh' ]; then cd '$REMOTE_DIR' && bash server.sh move-discard '$APP_SLUG'; fi" \
+            || { echo "::warning::copie inachevée laissée sur $NEW_HOST ($REMOTE_DIR) : retirée au prochain essai"; }
+          exit "$failed"
+
+      - name: Summary
+        if: always()
+        run: |
+          {
+            if [ "${{ job.status }}" = success ]; then
+              echo "✅ $APP_SLUG a déménagé de $DEPLOY_HOST vers $NEW_HOST : https://$APP_HOST ($APP_VERSION)"
+              echo ""
+              echo "- Coupure : $((CUT_SECONDS / 60)) min $((CUT_SECONDS % 60)) s jusqu'à la bascule de l'adresse, plus une minute au plus pour que les visiteurs suivent. Les utilisateurs se reconnectent."
+              echo "- **À faire (Suite Manager)** : \`DEPLOY_HOST\` = \`$NEW_HOST\`, et sa ligne dans \`DEPLOY_KNOWN_HOSTS\`. D'ici là, aucun déploiement de la prod."
+              echo "- Sur $DEPLOY_HOST, \`$APP_SLUG\` est arrêtée et gardée (\`MOVED_TO\`). À supprimer quand tout va bien : \`cd /srv/suitecrm/$APP_SLUG && bash server.sh retire $APP_SLUG\`, puis \`cd /srv/server && make standby@forget INSTANCE=$APP_SLUG\`."
+              echo "- Copie de secours : faite par $NEW_HOST d'ici un quart d'heure, vers son propre serveur de secours (docs/workflows.md)."
+              [ -z "${BACKUP_SNAPSHOT:-}" ] || echo "- Sauvegarde d'avant déménagement sur $DEPLOY_HOST : \`$BACKUP_SNAPSHOT\`."
+            elif [ "${SWITCHING:-}" = 1 ]; then
+              echo "⚠️ $APP_SLUG : l'adresse a basculé (ou a commencé à basculer) vers $NEW_HOST, puis une étape a échoué. Rien n'a été défait : voir docs/workflows.md, « Déménager une instance », après la bascule."
+            elif [ "${OLD_RESTARTED:-}" = 1 ] || [ -z "${CUT_STARTED:-}" ]; then
+              echo "❌ Déménagement de ${APP_SLUG:-?} non fait : rien n'a changé pour le client, la prod tourne sur $DEPLOY_HOST. Voir les étapes."
+            else
+              echo "🚨 Déménagement de $APP_SLUG en échec et la prod n'a pas redémarré sur $DEPLOY_HOST : à redémarrer à la main (docs/workflows.md, « Déménager une instance »)."
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      # Whatever happened: no copy of the client's data left behind, but in
+      # the instances themselves.
+      - name: Remove the captures and the SSH key
+        if: always()
+        run: |
+          if [ -n "${TARGET:-}" ] && [ -f ~/.ssh/id_ed25519 ]; then
+            # shellcheck disable=SC2029 # expanded here on purpose: checked values
+            ssh "$TARGET" "rm -rf '$REMOTE_DIR/capture'" || true
+            # shellcheck disable=SC2029 # expanded here on purpose: checked values
+            ssh "$NEW_TARGET" "rm -rf '$REMOTE_DIR/capture'" || true
+          fi
+          rm -rf "$RUNNER_TEMP/capture" "$RUNNER_TEMP/instance" ~/.ssh/id_ed25519
+
+  staging:
+    if: inputs.environment == 'staging'
+    runs-on: ubuntu-latest
+    environment:
+      name: staging
+      url: https://${{ vars.APP_HOST }}
+    concurrency:
+      group: deploy-${{ github.repository }}-staging
+      cancel-in-progress: false
+    permissions:
+      contents: read
+    outputs:
+      app_slug: ${{ steps.settings.outputs.app_slug }}
+      app_host: ${{ steps.settings.outputs.app_host }}
+      deploy_host: ${{ steps.settings.outputs.deploy_host }}
+      version: ${{ steps.servers.outputs.version }}
+    env:
+      APP_ENV: demo
+      CONFIRM: ${{ inputs.confirm }}
+      APP_SLUG: ${{ vars.APP_SLUG }}
+      APP_HOST: ${{ vars.APP_HOST }}
+      DEPLOY_HOST: ${{ vars.DEPLOY_HOST }}
+      DEPLOY_USER: ${{ vars.DEPLOY_USER }}
+      NEW_HOST: ${{ inputs.server_host }}
+      NEW_HOST_KEY: ${{ inputs.server_host_key }}
+      OVH_APPLICATION_KEY: ${{ secrets.OVH_APPLICATION_KEY }}
+      OVH_APPLICATION_SECRET: ${{ secrets.OVH_APPLICATION_SECRET }}
+      OVH_CONSUMER_KEY: ${{ secrets.OVH_CONSUMER_KEY }}
+      DNS_ZONE: ${{ vars.DNS_ZONE }}
+    steps:
+      - name: Check the settings
+        id: settings
+        run: |
+          failed=0
+          error () { echo "::error::$*"; failed=1; }
+          for key in APP_SLUG APP_HOST DEPLOY_HOST DEPLOY_USER; do
+            [ -n "${!key}" ] || error "variable $key manquante (environnement staging ou dépôt)"
+          done
+          [[ $APP_SLUG =~ ^staging-[a-z0-9-]+$ ]] || error "APP_SLUG de l'environnement staging : staging-<client> (reçu « $APP_SLUG »)"
+          [ "$CONFIRM" = "$APP_SLUG" ] \
+            || error "confirmation : taper le nom du staging, $APP_SLUG (reçu « $CONFIRM »)"
+          [[ $NEW_HOST =~ ^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$ ]] || error "server_host invalide : « $NEW_HOST »"
+          [[ $NEW_HOST_KEY =~ ^(ssh-ed25519|ecdsa-sha2-nistp(256|384|521)|ssh-rsa)\ [A-Za-z0-9+/]+={0,3}$ ]] \
+            || error "server_host_key invalide (attendu : ssh-ed25519 AAAA…)"
+          for key in OVH_APPLICATION_KEY OVH_APPLICATION_SECRET OVH_CONSUMER_KEY; do
+            [ -n "${!key}" ] || error "secret $key manquant : l'adresse du staging ne pourrait pas suivre"
+          done
+          [ "$failed" = 0 ] || exit 1
+          old_ip="$(getent ahostsv4 "$DEPLOY_HOST" | awk 'NR == 1 {print $1}')"
+          new_ip="$(getent ahostsv4 "$NEW_HOST" | awk 'NR == 1 {print $1}')"
+          [ -n "$new_ip" ] || { echo "::error::adresse IP de $NEW_HOST introuvable"; exit 1; }
+          [ "$old_ip" != "$new_ip" ] || { echo "::error::$NEW_HOST est le serveur actuel du staging : rien à déménager"; exit 1; }
+          {
+            echo "TARGET=$DEPLOY_USER@$DEPLOY_HOST"
+            echo "NEW_TARGET=$DEPLOY_USER@$NEW_HOST"
+            echo "NEW_IP=$new_ip"
+            echo "REMOTE_DIR=/srv/suitecrm/$APP_SLUG"
+          } >> "$GITHUB_ENV"
+          {
+            echo "app_slug=$APP_SLUG"
+            echo "app_host=$APP_HOST"
+            echo "deploy_host=$NEW_HOST"
+          } >> "$GITHUB_OUTPUT"
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up PHP and Composer
+        uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # 2.40.0
+        with:
+          php-version: '8.4'
+          tools: composer
+          coverage: none
+
+      - name: Install the devkit
+        env:
+          COMPOSER_ROOT_VERSION: dev-main
+        run: composer install --no-interaction --no-progress
+
+      - name: Configure SSH
+        env:
+          DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          DEPLOY_KNOWN_HOSTS: ${{ vars.DEPLOY_KNOWN_HOSTS }}
+        run: |
+          [ -n "$DEPLOY_KNOWN_HOSTS" ] || { echo "::error::variable DEPLOY_KNOWN_HOSTS manquante"; exit 1; }
+          install -m 700 -d ~/.ssh
+          { printf '%s\n' "$DEPLOY_KNOWN_HOSTS"; printf '%s %s\n' "$NEW_HOST" "$NEW_HOST_KEY"; } > ~/.ssh/known_hosts
+          ( umask 077 && printf '%s\n' "$DEPLOY_SSH_KEY" > ~/.ssh/id_ed25519 )
+
+      - name: Check both servers
+        id: servers
+        run: |
+          # shellcheck disable=SC2029 # expanded here on purpose: checked values
+          version="$(ssh "$TARGET" "sed -n 's/^APP_VERSION=//p' '$REMOTE_DIR/.env.local' 2>/dev/null | tail -n 1")"
+          [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] \
+            || { echo "::error::pas de staging $APP_SLUG sur $DEPLOY_HOST : rien à déménager (le créer avec « Staging », sur le nouveau serveur une fois DEPLOY_HOST changé)"; exit 1; }
+          ssh -o ConnectTimeout=20 "$NEW_TARGET" true \
+            || { echo "::error::$NEW_HOST refuse la clé de ce dépôt (ou ne répond pas) : l'autoriser d'abord (Autoriser une clé, suitecrm-core)"; exit 1; }
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "APP_VERSION=$version" >> "$GITHUB_ENV"
+
+      # The files the old staging runs, not its secrets: the new one gets
+      # its own (passwords, inbox). Then the old one goes.
+      - name: Delete ${{ vars.APP_SLUG }} on ${{ vars.DEPLOY_HOST }}
+        run: |
+          ( umask 077 && mkdir -p "$RUNNER_TEMP/instance" )
+          scp -q "$TARGET:$REMOTE_DIR/compose.yaml" "$TARGET:$REMOTE_DIR/compose.demo.yaml" \
+            "$TARGET:$REMOTE_DIR/.env" "$TARGET:$REMOTE_DIR/.env.local.example" "$RUNNER_TEMP/instance/"
+          # shellcheck disable=SC2029 # expanded here on purpose: checked values
+          ssh "$TARGET" "cd '$REMOTE_DIR' && bash server.sh remove '$APP_SLUG'"
+
+      - name: Deploy ${{ env.APP_VERSION }} on ${{ inputs.server_host }}
+        run: |
+          devkit=vendor/david-grosskost/suitecrm-devkit
+          # A staging left there by an earlier move: deleted first.
+          # shellcheck disable=SC2029 # expanded here on purpose: checked values
+          ssh "$NEW_TARGET" "if [ -f '$REMOTE_DIR/server.sh' ]; then cd '$REMOTE_DIR' && bash server.sh remove '$APP_SLUG'; fi"
+          # shellcheck disable=SC2029 # expanded here on purpose: checked values
+          ssh "$NEW_TARGET" "mkdir -p '$REMOTE_DIR'"
+          scp -q "$RUNNER_TEMP/instance/compose.yaml" "$RUNNER_TEMP/instance/compose.demo.yaml" \
+            "$RUNNER_TEMP/instance/.env" "$RUNNER_TEMP/instance/.env.local.example" \
+            "$devkit/deploy/server.sh" "$NEW_TARGET:$REMOTE_DIR/"
+          # shellcheck disable=SC2029 # expanded here on purpose: checked values
+          ssh "$NEW_TARGET" "APP_ENV=demo APP_SLUG='$APP_SLUG' APP_HOST='$APP_HOST' APP_VERSION='$APP_VERSION' \
+            bash '$REMOTE_DIR/server.sh' deploy"
+
+      - name: Point the addresses to ${{ inputs.server_host }}
+        run: |
+          dns=vendor/david-grosskost/suitecrm-devkit/deploy/dns.sh
+          for name in "$APP_HOST" "db-$APP_HOST" "mail-$APP_HOST"; do
+            bash "$dns" point "$name" "$NEW_IP"
+          done
+
+      - name: Smoke test
+        run: SMOKE_IP="$NEW_IP" make test@smoke
+
+      # Its inbox will hold emails written from the client's real data.
+      - name: Check that the inbox asks for a password
+        run: |
+          failed=0
+          for path in / /api/v1/info; do
+            url="https://mail-$APP_HOST$path"
+            code="$(curl -s -o /dev/null -w '%{http_code}' --max-time 20 --resolve "mail-$APP_HOST:443:$NEW_IP" "$url" || true)"
+            if [ "$code" = 401 ]; then
+              echo "$url : 401, mot de passe demandé"
+            else
+              echo "::error::$url répond $code sans mot de passe (attendu : 401, Mailpit doit être protégé)"
+              failed=1
+            fi
+          done
+          exit "$failed"
+
+      - name: Summary
+        if: always()
+        run: |
+          if [ "${{ job.status }}" = success ]; then
+            {
+              echo "✅ $APP_SLUG recréé sur $NEW_HOST : https://$APP_HOST ($APP_VERSION), puis la copie de la prod (job suivant, approbation)."
+              echo ""
+              echo "- **À faire (Suite Manager)** : \`DEPLOY_HOST\` de l'environnement staging = \`$NEW_HOST\`, et sa ligne dans \`DEPLOY_KNOWN_HOSTS\`."
+              echo "- Mot de passe de la boîte Mailpit : nouveau (MAILPIT_PASSWORD du \`.env.local\` du staging)."
+            } >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "❌ Déménagement du staging non terminé : voir les étapes. Un staging se recrée (« Staging ») : aucune donnée n'y est propre." >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Remove the SSH key
+        if: always()
+        run: rm -rf "$RUNNER_TEMP/instance" ~/.ssh/id_ed25519
+
+  # The copy of the production, as staging-refresh.yml: it waits for the
+  # approval of the production's reviewer.
+  staging-copy:
+    needs: staging
+    runs-on: ubuntu-latest
+    environment:
+      name: production
+    concurrency:
+      group: deploy-${{ github.repository }}-production
+      cancel-in-progress: false
+    permissions:
+      contents: read
+    env:
+      APP_SLUG: ${{ vars.APP_SLUG }}
+      DEPLOY_HOST: ${{ vars.DEPLOY_HOST }}
+      DEPLOY_USER: ${{ vars.DEPLOY_USER }}
+      STAGING_SLUG: ${{ needs.staging.outputs.app_slug }}
+      STAGING_HOST: ${{ inputs.server_host }}
+      STAGING_HOST_KEY: ${{ inputs.server_host_key }}
+      STAGING_URL: https://${{ needs.staging.outputs.app_host }}
+    steps:
+      - name: Check the settings
+        run: |
+          failed=0
+          error () { echo "::error::$*"; failed=1; }
+          for key in APP_SLUG DEPLOY_HOST DEPLOY_USER STAGING_SLUG; do
+            [ -n "${!key}" ] || error "$key manquant (environnement production ou dépôt)"
+          done
+          [[ $APP_SLUG =~ ^[a-z0-9][a-z0-9-]*$ ]] || error "APP_SLUG invalide : $APP_SLUG"
+          [[ $STAGING_SLUG =~ ^staging-[a-z0-9-]+$ ]] || error "instance de staging invalide : $STAGING_SLUG"
+          [ "$failed" = 0 ] || exit 1
+          {
+            echo "TARGET=$DEPLOY_USER@$DEPLOY_HOST"
+            echo "REMOTE_DIR=/srv/suitecrm/$APP_SLUG"
+            echo "STAGING_TARGET=$DEPLOY_USER@$STAGING_HOST"
+            echo "STAGING_DIR=/srv/suitecrm/$STAGING_SLUG"
+          } >> "$GITHUB_ENV"
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up PHP and Composer
+        uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # 2.40.0
+        with:
+          php-version: '8.4'
+          tools: composer
+          coverage: none
+
+      - name: Install the devkit
+        env:
+          COMPOSER_ROOT_VERSION: dev-main
+        run: composer install --no-interaction --no-progress
+
+      - name: Configure SSH
+        env:
+          DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          DEPLOY_KNOWN_HOSTS: ${{ vars.DEPLOY_KNOWN_HOSTS }}
+        run: |
+          [ -n "$DEPLOY_KNOWN_HOSTS" ] || { echo "::error::variable DEPLOY_KNOWN_HOSTS manquante"; exit 1; }
+          install -m 700 -d ~/.ssh
+          { printf '%s\n' "$DEPLOY_KNOWN_HOSTS"; printf '%s %s\n' "$STAGING_HOST" "$STAGING_HOST_KEY"; } > ~/.ssh/known_hosts
+          ( umask 077 && printf '%s\n' "$DEPLOY_SSH_KEY" > ~/.ssh/id_ed25519 )
+
+      - name: Capture ${{ vars.APP_SLUG }}
+        run: |
+          devkit=vendor/david-grosskost/suitecrm-devkit
+          scp -q "$devkit/deploy/server.sh" "$TARGET:$REMOTE_DIR/server-capture.sh"
+          # shellcheck disable=SC2029 # expanded here on purpose: checked values
+          ssh "$TARGET" "bash '$REMOTE_DIR/server-capture.sh' capture"
+          ( umask 077 && mkdir -p "$RUNNER_TEMP/capture" )
+          scp -q "$TARGET:$REMOTE_DIR/capture/db.sql.gz" "$TARGET:$REMOTE_DIR/capture/files.tar.gz" "$RUNNER_TEMP/capture/"
+          # shellcheck disable=SC2029 # expanded here on purpose: checked values
+          ssh "$TARGET" "rm -rf '$REMOTE_DIR/capture' '$REMOTE_DIR/server-capture.sh'"
+
+      - name: Refresh ${{ needs.staging.outputs.app_slug }}
+        run: |
+          # shellcheck disable=SC2029 # expanded here on purpose: checked values
+          ssh "$STAGING_TARGET" "rm -rf '$STAGING_DIR/capture' && mkdir -m 700 '$STAGING_DIR/capture'"
+          scp -q "$RUNNER_TEMP/capture/db.sql.gz" "$RUNNER_TEMP/capture/files.tar.gz" "$STAGING_TARGET:$STAGING_DIR/capture/"
+          # shellcheck disable=SC2029 # expanded here on purpose: checked values
+          ssh "$STAGING_TARGET" "bash '$STAGING_DIR/server.sh' refresh"
+
+      - name: Summary
+        if: always()
+        run: |
+          if [ "${{ job.status }}" = success ]; then
+            echo "✅ Copie de la prod $APP_SLUG dans le staging : $STAGING_URL (la prod n'a pas été modifiée)" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "❌ Copie de la prod dans le staging déménagé non terminée : le staging tourne, vide de données. Relancer « Staging » avec la copie, une fois DEPLOY_HOST changé. La prod n'a pas été modifiée." >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Remove the captures and the SSH key
+        if: always()
+        run: |
+          if [ -n "${STAGING_TARGET:-}" ] && [ -f ~/.ssh/id_ed25519 ]; then
+            # shellcheck disable=SC2029 # expanded here on purpose: checked values
+            ssh "$TARGET" "rm -rf '$REMOTE_DIR/capture' '$REMOTE_DIR/server-capture.sh'" || true
+            # shellcheck disable=SC2029 # expanded here on purpose: checked values
+            ssh "$STAGING_TARGET" "rm -rf '$STAGING_DIR/capture'" || true
+          fi
+          rm -rf "$RUNNER_TEMP/capture" ~/.ssh/id_ed25519

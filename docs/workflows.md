@@ -28,6 +28,7 @@ en tête du fichier du workflow.
 | `scan.yml` | planifié (hebdomadaire), ou à la demande | rescanne l'image de la dernière version (ou d'une version donnée) : échoue, et GitHub l'envoie par e-mail, sur une faille critique corrigeable du système ; rapport `scan-report` pour le suite-manager |
 | `zap.yml` | planifié (hebdomadaire) | scan passif OWASP ZAP d'une instance en ligne ; échoue sur une alerte à haut risque |
 | `authorize-key.yml` | à la demande, depuis suitecrm-core (approbation) | autorise ou retire la clé de déploiement d'un dépôt client sur les serveurs |
+| `move.yml` | à la demande, depuis le Suite Manager (approbation de la prod) | déménage la prod ou le staging d'un client vers un autre serveur ; coupure courte pour une prod, l'ancienne instance reste arrêtée |
 
 ## Sans Docker Hub
 
@@ -369,6 +370,152 @@ adresses comprises.
    prod et les extensions du lot. Recette par le client.
 3. **Deploy** en `production` avec la même version, puis **Installer des extensions**
    (`extensions.yml`, environnement `production`, approbation) avec le même lot.
+
+## Déménager une instance
+
+« Déménager » (`move.yml`) change le serveur de la **prod** ou du **staging** d'un client.
+Le Suite Manager le lance (bouton « Modifier l'emplacement sur les serveurs ») avec :
+l'environnement (`production` ou `staging`), le nom de l'instance retapé (`confirm`), le
+nouveau serveur et sa clé d'hôte (`server_host`, `server_host_key` : même format que
+`demo_host` et `demo_host_key` de `promote.yml`). L'ancien serveur est le `DEPLOY_HOST`
+actuel de l'environnement.
+
+**Le workflow ne change pas `DEPLOY_HOST`.** C'est le Suite Manager qui l'écrit, avec la
+ligne du nouveau serveur dans `DEPLOY_KNOWN_HOSTS`, une fois le déménagement réussi. Avant
+de le lancer, il autorise la clé du dépôt client sur le nouveau serveur (« Autoriser une
+clé ») ; sinon le workflow s'arrête avant toute modification.
+
+Réglages : ceux de `deploy.yml`, et les secrets OVH du DNS **obligatoires** ici
+(l'adresse doit suivre l'instance).
+
+### La prod
+
+Dans l'environnement `production` : le job attend l'approbation de son relecteur.
+
+1. **Vérifications**, sans rien modifier : la prod est sur l'ancien serveur, pas déjà
+   déménagée, l'ancien serveur a `/srv/server` (sauvegarde), la clé du dépôt ouvre le
+   nouveau serveur, et celui-ci n'a pas d'instance de ce nom (sauf la copie inachevée d'un
+   essai précédent, retirée d'abord).
+2. **Sauvegarde** de l'ancien serveur (étiquette `pre-move`) : pas de sauvegarde, pas de
+   déménagement.
+3. **Installation sur le nouveau serveur**, pas encore exposée : les fichiers de
+   l'instance tels que l'ancien serveur les fait tourner, **`.env.local` et ses secrets
+   compris**, passent par la machine de GitHub (effacés à la fin). `server.sh
+   move-prepare` marque l'arrivée (`MOVE_FROM`) et déploie la même version avec les mêmes
+   mots de passe ; son administrateur a un mot de passe aléatoire en attendant les
+   données. Test de fumée par ce serveur (`SMOKE_IP` : son adresse IP, quoi que dise le
+   DNS ; son Traefik a déjà le certificat générique).
+4. **La coupure** : sur l'ancien serveur, `server.sh move-out` arrête l'application, les
+   tâches planifiées et phpMyAdmin, exporte la base, archive `custom/`, `upload/` et
+   `config_override.php`, puis arrête la base. La capture passe par la machine de GitHub.
+5. **Restauration** sur le nouveau serveur, `server.sh move-in` : base et fichiers à la
+   place de l'installation neuve, extensions réinstallées depuis l'image, caches, réparation
+   rapide. Rien n'est retiré, aucun mot de passe ne change (au contraire de `restore` du
+   passage en prod). Une seule fois par arrivée (`MOVED_IN_AT`).
+6. **Test de fumée** sur le nouveau serveur, puis **bascule de l'adresse** (et de celle de
+   phpMyAdmin), une minute de durée de vie. Fin de la coupure.
+7. **L'ancienne instance reste arrêtée, jamais supprimée** : `server.sh move-done` la
+   marque `MOVED_TO` (et `MOVED_AT`) dans son `.env.local`. Un `deploy` y est alors refusé :
+   elle ne peut pas repartir par erreur (ses tâches planifiées enverraient des e-mails).
+8. **Test de fumée par l'adresse** (il attend que l'adresse mène au nouveau serveur), puis
+   sauvegarde du nouveau serveur (étiquette `post-move`).
+
+**Durée de la coupure** : de l'arrêt à la bascule, l'export, le transport, la restauration
+(surtout la réinstallation des extensions et la réparation) et un test de fumée. Pour une
+prod comme Cyclo Simon (petite base, trois extensions) : **3 à 4 minutes**, d'après la
+copie de sa prod dans son staging (2 min 20 s pour transporter et restaurer) ; plus une
+minute au plus pour que les visiteurs suivent l'adresse. Les utilisateurs se reconnectent
+(les sessions ne suivent pas). Le résumé du job donne la durée mesurée.
+
+**Supprimer l'ancienne instance**, quand tout va bien (quelques jours plus tard), sur
+l'ancien serveur :
+
+```bash
+cd /srv/suitecrm/<instance> && bash server.sh retire <instance>
+```
+
+Refusé si l'instance n'a pas déménagé (`MOVED_TO`) ou si elle tourne ; données comprises,
+après confirmation par son nom. Les données sont sur le nouveau serveur et dans les
+sauvegardes `pre-move` et `post-move`.
+
+### Les échecs
+
+- **Avant la bascule de l'adresse** (vérifications, sauvegarde, installation, coupure,
+  restauration, test de fumée sur le nouveau serveur) : l'ancienne instance redémarre
+  (`server.sh move-cancel`, sans retélécharger l'image) et la copie du nouveau serveur est
+  supprimée (`server.sh move-discard`). **Rien n'a changé pour le client**, sauf la
+  coupure si elle avait commencé. On relance quand la cause est réglée.
+- **L'ancienne instance ne redémarre pas** (résumé 🚨) : la prod est arrêtée. Sur l'ancien
+  serveur : `cd /srv/suitecrm/<instance> && bash server-move.sh move-cancel` ; à défaut,
+  `make -C /srv/server backup@restore` avec la sauvegarde `pre-move`.
+- **Pendant ou après la bascule** (DNS, marque `MOVED_TO`, test par l'adresse, sauvegarde
+  du nouveau serveur) : **rien n'est défait automatiquement**, car des saisies ont pu
+  arriver sur le nouveau serveur. La prod tourne sur le nouveau serveur avec toutes ses
+  données. À vérifier, selon l'étape :
+  - **DNS** : l'adresse et `db-<adresse>` mènent-elles au nouveau serveur ?
+    `make dns@point NAME=<adresse>` sur le nouveau serveur (dépôt server) ;
+  - **marque `MOVED_TO`** : l'ancienne instance est arrêtée mais pas marquée ; la marquer :
+    `cd /srv/suitecrm/<instance> && MOVE_TO=<nouveau serveur> bash server-move.sh move-done` ;
+  - **test par l'adresse** : ouvrir l'adresse ; un navigateur peut garder l'ancienne
+    quelques minutes (Chrome : le redémarrer).
+  Dans tous ces cas, le Suite Manager met à jour `DEPLOY_HOST` : la prod est sur le nouveau
+  serveur.
+
+### Revenir en arrière
+
+- **Revenir pour de bon** : relancer « Déménager » vers l'ancien serveur. Il faut d'abord
+  y supprimer l'ancienne instance (`server.sh retire`) : une instance existante n'est jamais
+  écrasée. Même coupure, aucune donnée perdue.
+- **En urgence, juste après** (le nouveau serveur ne convient pas) : les saisies faites sur
+  le nouveau serveur depuis la bascule sont **perdues**. Sur le nouveau serveur
+  `make -C /srv/server instance@stop INSTANCE=<instance>` ; sur l'ancien, retirer les
+  lignes `MOVED_TO` et `MOVED_AT` de `/srv/suitecrm/<instance>/.env.local`, puis
+  `bash server-move.sh move-cancel` (ou `server.sh`, s'il est à jour) et
+  `make -C /srv/server dns@point NAME=<adresse>` et `NAME=db-<adresse>`. `DEPLOY_HOST`
+  reste l'ancien serveur.
+
+### La copie de secours
+
+Elle suit le serveur **toute seule** : chaque serveur copie ses prods **en service** vers
+son serveur de secours (dépôt server, `docs/secours.md`), avec son `STANDBY_HOST` (ou celui
+du `.env` du dépôt client). Après un déménagement :
+
+- le nouveau serveur copie la prod au quart d'heure suivant (jamais copiée : son tour
+  vient tout de suite), **s'il a une copie de secours en place** (`STANDBY_HOST`,
+  `standby@init`, `standby@authorize`, `standby@schedule`). Sinon, aucune copie : la
+  mettre en place avant de déménager. Son serveur de secours télécharge l'image la nuit
+  suivante (`standby@prepare`) ; d'ici là, une bascule la télécharge ;
+- l'ancien serveur ne la copie plus (instance arrêtée) ;
+- **ses anciennes copies** restent sur l'ancien serveur de secours (les règles de
+  rétention gardent toujours les dernières) : une bascule depuis elles ramènerait des
+  données du jour du déménagement. Les supprimer après `retire`, sur l'ancien serveur :
+  `cd /srv/server && make standby@forget INSTANCE=<instance>` (refusé tant que le dossier
+  de l'instance existe) ;
+- si le `.env` du dépôt client fixe `STANDBY_HOST` et qu'il vaut le nouveau serveur, la
+  prod se copierait sur son propre serveur : le changer dans le dépôt client (pull request)
+  avant de déménager.
+
+Ce qui manque au dépôt server pour que ce soit sans surprise (non fait ici) : refuser un
+`STANDBY_HOST` égal au serveur lui-même ; une copie immédiate d'une seule instance
+(`standby@run INSTANCE=…` : aujourd'hui `STANDBY_FORCE=1` copie tout) et le
+téléchargement de son image sur le serveur de secours juste après un déménagement ;
+`standby@forget` accepté pour une instance marquée `MOVED_TO` (sans attendre `retire`) ;
+une alerte quand un serveur fait tourner une prod sans copie de secours en place.
+
+### Le staging
+
+Pas de données à garder : c'est une copie de la prod.
+
+1. Dans l'environnement `staging` : vérifications, puis **suppression sur l'ancien
+   serveur** (`server.sh remove`) ; **déploiement sur le nouveau** de la même version,
+   avec les mêmes fichiers mais de nouveaux mots de passe (dont celui de sa boîte Mailpit) ;
+   adresses (`<adresse>`, `db-`, `mail-`) basculées ; test de fumée et contrôle de la boîte
+   Mailpit.
+2. Dans l'environnement `production` (**approbation**) : copie de la prod dans le staging,
+   comme `staging-refresh.yml`.
+
+Si la copie échoue, le staging tourne sur le nouveau serveur, vide de données : relancer
+« Staging » avec la copie, une fois `DEPLOY_HOST` de l'environnement `staging` changé.
 
 ## Support d'un client
 

@@ -27,6 +27,7 @@ Les paramètres se passent sur la ligne de commande : `make app@logs SERVICE=db`
 | `FILE` | `db@restore` | dump à restaurer ; le plus récent sans lui |
 | `IMAGE` | `security@image` | image Docker à scanner |
 | `URL` | `security@zap` | adresse de l'instance à scanner |
+| `SMOKE_IP` | `test@smoke` | adresse IP d'un serveur : l'instance y est testée quoi que dise le DNS (déménagement) |
 
 Les réglages d'une instance vivent dans deux fichiers : `.env` (versionné : identité du
 projet, `APP_SLUG`…) et `.env.local` (jamais versionné : environnement et mots de passe,
