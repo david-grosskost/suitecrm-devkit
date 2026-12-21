@@ -23,6 +23,7 @@ en tête du fichier du workflow.
 | `demo-extensions.yml` | à la demande, depuis le Suite Manager | ajoute des extensions du catalogue de l'image à une démo existante, et rien d'autre (ni administrateurs, ni mot de passe, ni logo) |
 | `demo-delete.yml` | à la demande | supprime une démo pour un client, ou le staging d'un client, données comprises, après confirmation par son nom |
 | `staging-refresh.yml` | à la demande, après `deploy.yml` en staging | recopie la prod d'un client dans son staging (approbation de la prod), la prod n'est que lue |
+| `support-copy-demo.yml` | `make app@install DATA=demo DEMO=…` (dans le core) | copie d'une démo, chiffrée pour un seul ordinateur, gardée un jour (environnement `demo`, sans approbation) |
 | `support-copy.yml` | `make app@install DATA=prod` | copie de la prod d'un client, chiffrée pour un seul ordinateur, gardée un jour (environnement `support`, sans approbation) |
 | `extensions.yml` | à la demande | installe des extensions du catalogue de l'image dans le staging ou la prod (approbation de la prod) |
 | `promote.yml` | à la demande, après `deploy.yml` en production | passe une démo en prod : sa base et ses fichiers remplacent la prod neuve du client, données de démo retirées |
@@ -568,4 +569,28 @@ variables que `production` (`APP_SLUG`, `APP_HOST`, `DEPLOY_HOST`), **sans relec
 limité à la branche `main` (*Deployment branches and tags › Selected branches › main* : le
 workflow d'une branche modifiée ne peut pas s'en servir) ;
 `DEPLOY_USER`, `DEPLOY_KNOWN_HOSTS` et `DEPLOY_SSH_KEY` comme pour le déploiement. Sur le
-poste, une fois : `make git@gh`, puis `.tools/bin/gh auth login`.
+poste, une fois : GitHub CLI (`winget install --id GitHub.cli`, ou `make git@gh`), puis
+`gh auth login --web`. `gh` est vérifié avant l'installation : installé, connecté, avec
+accès au dépôt et à son workflow ; sinon la commande dit quoi faire et s'arrête.
+
+**Depuis le Suite Manager** : « Installer en local », sur la fiche du client, donne les
+prérequis et la commande complète : cloner le dépôt s'il n'est pas là, se placer sur la
+version déployée en prod (le code local est celui de la prod), puis
+`make app@install DATA=prod`. Le workflow, lui, tourne toujours depuis `main`.
+
+### Une démo
+
+Le même parcours pour une démo, dans le dépôt du core :
+
+```bash
+make app@install DATA=demo DEMO=atelier-martin
+```
+
+Le workflow « Copie d'une démo pour le support » du core (`support-copy-demo.yml` du devkit)
+capture la démo (`server.sh capture`, lue seulement), la chiffre pour l'ordinateur, la garde
+un jour ; elle est installée en local et ses extensions réinstallées depuis l'image locale.
+Environnement `demo`, **sans approbation** : une démo n'a que ce qu'un prospect a saisi,
+jamais la prod d'un client. Son serveur : celui de l'environnement `demo`, ou
+`DEMO_HOST=<serveur> DEMO_HOST_KEY="ssh-ed25519 AAAA…"` (passés en `server_host` et
+`server_host_key`, comme pour les autres workflows de démo). Le Suite Manager donne la
+commande complète, serveur compris, sur la fiche d'une démo prête.

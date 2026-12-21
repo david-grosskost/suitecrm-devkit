@@ -4,6 +4,49 @@ Les versions du devkit sont des tags posés à la main (voir
 [Développement](docs/developpement.md#version-et-propagation)). Ce fichier commence à la
 v0.40.0 : les versions précédentes sont décrites par les pull requests de GitHub.
 
+## v0.43.0 (à venir)
+
+**Qui est concerné** : **suitecrm-core** (devkit `^0.43`, `@v0.43.0`), pour son nouveau
+workflow « Copie d'une démo pour le support ». Les clients n'ont rien à faire : leur
+`make app@install DATA=prod` marche comme avant, avec des messages plus clairs.
+
+### Une démo en local : `make app@install DATA=demo DEMO=<démo>`
+
+Le parcours de `DATA=prod`, pour une démo, dans le dépôt du core : copie par
+`server.sh capture`, chiffrée pour l'ordinateur qui la demande, gardée un jour, installée
+en local avec ses extensions réinstallées. Nouveau workflow réutilisable
+`support-copy-demo.yml` (environnement `demo`, sans approbation ; `server_host` et
+`server_host_key` comme les autres workflows de démo, donnés par `DEMO_HOST` et
+`DEMO_HOST_KEY`). Dans le core :
+
+```yaml
+on:
+  workflow_dispatch:
+    inputs:
+      demo: {type: string, required: true}
+      recipient: {type: string, required: true}
+      server_host: {type: string, default: ""}
+      server_host_key: {type: string, default: ""}
+jobs:
+  copy:
+    permissions:
+      contents: read
+    uses: david-grosskost/suitecrm-devkit/.github/workflows/support-copy-demo.yml@v0.43.0
+    with:
+      demo: ${{ inputs.demo }}
+      recipient: ${{ inputs.recipient }}
+      server_host: ${{ inputs.server_host }}
+      server_host_key: ${{ inputs.server_host_key }}
+    secrets: inherit
+```
+
+### `gh` vérifié avant l'installation
+
+Avec `DATA=prod` ou `DATA=demo`, `gh` est vérifié **avant** d'installer l'instance :
+installé (sinon : `winget install --id GitHub.cli`, ou `make git@gh`), connecté (sinon :
+`gh auth login --web`), avec accès au dépôt et à son workflow. Avant, ces erreurs
+n'arrivaient qu'après l'installation.
+
 ## v0.42.1 (à venir)
 
 **Qui est concerné** : **suitecrm-core** (devkit `@v0.42.1`), pour son nouveau workflow

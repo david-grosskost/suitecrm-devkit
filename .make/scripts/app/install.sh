@@ -2,10 +2,13 @@
 # Installs SuiteCRM from scratch. Safe to re-run: done steps are skipped.
 # Settings and generated passwords are saved to .env.local, so later commands reuse them.
 #
-# With DATA=prod (local only), then takes a copy of the client's production
-# (scripts/support/copy.sh): its real data, to reproduce a problem.
+# With DATA=prod (local only, a client's project), then takes a copy of the
+# client's production (scripts/support/copy.sh): its real data, to reproduce a
+# problem. With DATA=demo DEMO=<demo> (local only, the core), a copy of that
+# demo: what the prospect typed. gh is checked first, before anything is
+# installed.
 #
-# @usage make app@install [APP_ENV=local|demo|prod] [APP_HOST=crm.example.com] [DATA=prod]
+# @usage make app@install [APP_ENV=local|demo|prod] [APP_HOST=crm.example.com] [DATA=prod | DATA=demo DEMO=atelier-martin [DEMO_HOST=… DEMO_HOST_KEY="ssh-ed25519 …"]]
 set -euo pipefail
 . "$(dirname "$0")/../lib.sh"
 
@@ -13,8 +16,21 @@ load_env app@install
 case "${DATA:-}" in
   '') ;;
   prod) require_app_env "app@install DATA=prod" local ;;
-  *) die "app@install : DATA=$DATA inconnu (seule valeur : DATA=prod)" ;;
+  demo)
+    require_app_env "app@install DATA=demo" local
+    [[ ${DEMO:-} =~ ^[a-z0-9][a-z0-9-]*$ ]] \
+      || die "app@install DATA=demo : DEMO=<démo> attendu, comme dans son adresse (ex. DEMO=atelier-martin)"
+    if [ -n "${DEMO_HOST:-}${DEMO_HOST_KEY:-}" ]; then
+      [[ ${DEMO_HOST:-} =~ ^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$ ]] \
+        || die "app@install DATA=demo : DEMO_HOST invalide : « ${DEMO_HOST:-} »"
+      [[ ${DEMO_HOST_KEY:-} =~ ^(ssh-ed25519|ecdsa-sha2-nistp(256|384|521)|ssh-rsa)\ [A-Za-z0-9+/]+={0,3}$ ]] \
+        || die "app@install DATA=demo : DEMO_HOST_KEY invalide (attendu : ssh-ed25519 AAAA…, avec DEMO_HOST)"
+    fi
+    ;;
+  *) die "app@install : DATA=$DATA inconnu (DATA=prod ou DATA=demo DEMO=<démo>)" ;;
 esac
+# Before installing anything: a copy that cannot be asked stops here.
+[ -z "${DATA:-}" ] || support_gh >/dev/null
 "$SCRIPTS/app/check.sh"
 
 if [ ! -f "$LOCAL_ENV_FILE" ]; then
@@ -66,6 +82,6 @@ run docker exec -u www-data \
 
 info "Administrateur : $ADMIN_USER (mot de passe dans $LOCAL_ENV_FILE)"
 
-if [ "${DATA:-}" = prod ]; then
+if [ -n "${DATA:-}" ]; then
   "$SCRIPTS/support/copy.sh"
 fi
