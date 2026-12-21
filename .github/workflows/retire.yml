@@ -1,0 +1,452 @@
+# The end of a client on the servers (« Retirer le client »), called by the
+# client project's « Retirer le client » workflow (launched by the
+# suite-manager, or by hand in GitHub):
+#   jobs:
+#     retire:
+#       uses: david-grosskost/suitecrm-devkit/.github/workflows/retire.yml@vX.Y.Z
+#       with:
+#         confirm: cyclo-simon      # the production's APP_SLUG, typed again
+#         forget_backups: true      # its backups and standby copies go too
+#       secrets: inherit
+#
+# In this order, each step safe to run again (what is already gone is not an
+# error, the run says so):
+# 1. the staging (environment staging, staging-<client>), if there is one,
+#    with its addresses: a copy of the production, created again on demand;
+# 2. the production, after the approval of the environment production: on
+#    its server (DEPLOY_HOST), stopped then deleted with its data (server.sh
+#    close), and its addresses (deploy/dns.sh, those leading to that server);
+#    with forget_backups false, a last backup first (tag pre-retire);
+# 3. an old copy left by a move (MOVED_TO), on any other server of
+#    DEPLOY_KNOWN_HOSTS (server.sh retire). A production running on another
+#    server (a failover) is left alone and reported;
+# 4. with forget_backups: make instance@forget of the server repository,
+#    for the production and the staging, on every server of
+#    DEPLOY_KNOWN_HOSTS and the staging's: the backups of the server, the
+#    dumps, and the copies sent to the standby servers. Through the deploy
+#    user's sudo rule (make sudo@install there): without it, the run says
+#    so with the command to run by hand, and goes on.
+# Not here: the client's deployment key on the servers (authorize-key.yml,
+# mode revoke, in suitecrm-core), the repository and its image (the
+# suite-manager), see docs/workflows.md, « Retirer un client ».
+#
+# Settings: those of deploy.yml (environments production and staging,
+# DEPLOY_KNOWN_HOSTS of the repository listing every server the client used),
+# plus the OVH key of the DNS (without it, the addresses are left).
+name: Retire a client
+
+on:
+  workflow_call:
+    inputs:
+      confirm:
+        description: The production's APP_SLUG, typed again
+        type: string
+        required: true
+      forget_backups:
+        description: Forget its backups and standby copies too
+        type: boolean
+        default: true
+    secrets:
+      DEPLOY_SSH_KEY:
+        required: true
+      OVH_APPLICATION_KEY:
+        required: false
+      OVH_APPLICATION_SECRET:
+        required: false
+      OVH_CONSUMER_KEY:
+        required: false
+    outputs:
+      app_slug:
+        description: The production retired
+        value: ${{ jobs.production.outputs.app_slug }}
+
+defaults:
+  run:
+    shell: bash
+
+# Docker Hub images through Google's mirror (DOCKER_HUB_MIRROR, read by the
+# devkit's .make/scripts/lib.sh): GitHub's machines share their addresses, and
+# Docker Hub limits anonymous pulls per address (429 Too Many Requests).
+env:
+  DOCKER_HUB_MIRROR: mirror.gcr.io/
+
+jobs:
+  # A copy of the production: no approval. Refused unless the confirmation
+  # names this client (staging-<confirm>).
+  staging:
+    runs-on: ubuntu-latest
+    environment:
+      name: staging
+    concurrency:
+      group: deploy-${{ github.repository }}-staging
+      cancel-in-progress: false
+    permissions:
+      contents: read
+    outputs:
+      deploy_host: ${{ steps.settings.outputs.deploy_host }}
+      report: ${{ steps.report.outputs.report }}
+    env:
+      CONFIRM: ${{ inputs.confirm }}
+      APP_SLUG: ${{ vars.APP_SLUG }}
+      APP_HOST: ${{ vars.APP_HOST }}
+      DEPLOY_HOST: ${{ vars.DEPLOY_HOST }}
+      DEPLOY_USER: ${{ vars.DEPLOY_USER }}
+    steps:
+      - name: Check the settings
+        id: settings
+        run: |
+          [[ $CONFIRM =~ ^[a-z0-9][a-z0-9-]*$ ]] || { echo "::error::confirmation invalide : « $CONFIRM »"; exit 1; }
+          if [ -z "$APP_SLUG$DEPLOY_HOST" ]; then
+            echo "Pas de staging pour ce client (environnement staging sans APP_SLUG ni DEPLOY_HOST) : rien à supprimer."
+            echo "NONE=1" >> "$GITHUB_ENV"
+            exit 0
+          fi
+          failed=0
+          error () { echo "::error::$*"; failed=1; }
+          for key in APP_SLUG APP_HOST DEPLOY_HOST DEPLOY_USER; do
+            [ -n "${!key}" ] || error "variable $key manquante (environnement staging ou dépôt)"
+          done
+          [ "$APP_SLUG" = "staging-$CONFIRM" ] \
+            || error "le staging de ce dépôt est « $APP_SLUG », pas staging-$CONFIRM : la confirmation ne nomme pas ce client"
+          [[ $DEPLOY_HOST =~ ^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$ ]] || error "DEPLOY_HOST invalide : « $DEPLOY_HOST »"
+          [ "$failed" = 0 ] || exit 1
+          {
+            echo "TARGET=$DEPLOY_USER@$DEPLOY_HOST"
+            echo "REMOTE_DIR=/srv/suitecrm/$APP_SLUG"
+          } >> "$GITHUB_ENV"
+          echo "deploy_host=$DEPLOY_HOST" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: env.NONE != '1'
+
+      # The devkit version of the project (composer.lock), for deploy/dns.sh.
+      - name: Set up PHP and Composer
+        if: env.NONE != '1'
+        uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # 2.40.0
+        with:
+          php-version: '8.4'
+          tools: composer
+          coverage: none
+
+      - name: Install the devkit
+        if: env.NONE != '1'
+        env:
+          COMPOSER_ROOT_VERSION: dev-main
+        run: composer install --no-interaction --no-progress
+
+      - name: Configure SSH
+        if: env.NONE != '1'
+        env:
+          DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          DEPLOY_KNOWN_HOSTS: ${{ vars.DEPLOY_KNOWN_HOSTS }}
+        run: |
+          [ -n "$DEPLOY_KNOWN_HOSTS" ] || { echo "::error::variable DEPLOY_KNOWN_HOSTS manquante"; exit 1; }
+          install -m 700 -d ~/.ssh
+          printf '%s\n' "$DEPLOY_KNOWN_HOSTS" > ~/.ssh/known_hosts
+          ( umask 077 && printf '%s\n' "$DEPLOY_SSH_KEY" > ~/.ssh/id_ed25519 )
+
+      - name: Delete ${{ vars.APP_SLUG }}
+        if: env.NONE != '1'
+        run: |
+          # shellcheck disable=SC2029 # expanded here on purpose: checked values
+          ssh "$TARGET" "if [ -f '$REMOTE_DIR/server.sh' ]; then
+              cd '$REMOTE_DIR' && bash server.sh remove '$APP_SLUG' && echo REMOVED
+            else
+              echo '$APP_SLUG absente de $DEPLOY_HOST : rien à supprimer.'
+            fi" | tee "$RUNNER_TEMP/delete.log"
+          if grep -qx REMOVED "$RUNNER_TEMP/delete.log"; then
+            echo "$DEPLOY_HOST : staging $APP_SLUG supprimé (conteneurs, /srv/suitecrm/$APP_SLUG)" >> "$RUNNER_TEMP/report"
+          else
+            echo "$DEPLOY_HOST : staging $APP_SLUG déjà absent" >> "$RUNNER_TEMP/report"
+          fi
+
+      - name: Remove the addresses of ${{ vars.APP_SLUG }}
+        if: env.NONE != '1'
+        env:
+          OVH_APPLICATION_KEY: ${{ secrets.OVH_APPLICATION_KEY }}
+          OVH_APPLICATION_SECRET: ${{ secrets.OVH_APPLICATION_SECRET }}
+          OVH_CONSUMER_KEY: ${{ secrets.OVH_CONSUMER_KEY }}
+          DNS_ZONE: ${{ vars.DNS_ZONE }}
+        run: |
+          ip="$(getent ahostsv4 "$DEPLOY_HOST" | awk 'NR == 1 {print $1}')"
+          [ -n "$ip" ] || { echo "::error::adresse IP de $DEPLOY_HOST introuvable"; exit 1; }
+          dns=vendor/david-grosskost/suitecrm-devkit/deploy/dns.sh
+          for name in "$APP_HOST" "mail-$APP_HOST" "db-$APP_HOST"; do
+            bash "$dns" delete "$name" "$ip"
+          done
+          if [ -n "$OVH_APPLICATION_KEY" ]; then
+            echo "DNS : $APP_HOST, mail-$APP_HOST, db-$APP_HOST retirées (celles qui menaient à $DEPLOY_HOST)" >> "$RUNNER_TEMP/report"
+          else
+            echo "DNS : pas de clé OVH, adresses du staging laissées" >> "$RUNNER_TEMP/report"
+          fi
+
+      - name: Report
+        id: report
+        if: always()
+        run: |
+          {
+            echo "report<<REPORT_END"
+            if [ "${NONE:-}" = 1 ]; then
+              echo "pas de staging"
+            elif [ -f "$RUNNER_TEMP/report" ]; then
+              cat "$RUNNER_TEMP/report"
+            fi
+            echo "REPORT_END"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Remove the SSH key
+        if: always()
+        run: rm -f ~/.ssh/id_ed25519 "$RUNNER_TEMP/delete.log"
+
+  # The production: waits for the approval of its reviewer.
+  production:
+    needs: staging
+    runs-on: ubuntu-latest
+    environment:
+      name: production
+    # Never during a deployment, a move or a staging copy.
+    concurrency:
+      group: deploy-${{ github.repository }}-production
+      cancel-in-progress: false
+    permissions:
+      contents: read
+    outputs:
+      app_slug: ${{ steps.settings.outputs.app_slug }}
+    env:
+      CONFIRM: ${{ inputs.confirm }}
+      FORGET: ${{ inputs.forget_backups }}
+      APP_SLUG: ${{ vars.APP_SLUG }}
+      APP_HOST: ${{ vars.APP_HOST }}
+      DEPLOY_HOST: ${{ vars.DEPLOY_HOST }}
+      DEPLOY_USER: ${{ vars.DEPLOY_USER }}
+      STAGING_HOST: ${{ needs.staging.outputs.deploy_host }}
+      STAGING_REPORT: ${{ needs.staging.outputs.report }}
+    steps:
+      - name: Check the settings
+        id: settings
+        env:
+          DEPLOY_KNOWN_HOSTS: ${{ vars.DEPLOY_KNOWN_HOSTS }}
+        run: |
+          failed=0
+          error () { echo "::error::$*"; failed=1; }
+          for key in APP_SLUG APP_HOST DEPLOY_HOST DEPLOY_USER DEPLOY_KNOWN_HOSTS; do
+            [ -n "${!key}" ] || error "variable $key manquante (environnement production ou dépôt)"
+          done
+          [[ $APP_SLUG =~ ^[a-z0-9][a-z0-9-]*$ ]] || error "APP_SLUG invalide : $APP_SLUG"
+          if [[ $APP_SLUG =~ ^(demo|staging)- ]]; then
+            error "APP_SLUG de la production : « $APP_SLUG » est une démo ou un staging"
+          fi
+          [ "$CONFIRM" = "$APP_SLUG" ] \
+            || error "confirmation : taper le nom de la prod, $APP_SLUG (reçu « $CONFIRM »)"
+          [[ $DEPLOY_HOST =~ ^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$ ]] || error "DEPLOY_HOST invalide : « $DEPLOY_HOST »"
+          [ "$failed" = 0 ] || exit 1
+
+          # Every server the client used: the names of DEPLOY_KNOWN_HOSTS
+          # (hashed ones cannot be read), its production's and its staging's.
+          servers="$( { printf '%s\n' "$DEPLOY_KNOWN_HOSTS" | awk '$1 !~ /^[#|@]/ && NF >= 3 {print $1}' | tr ',' '\n' \
+            | sed -E 's/^\[([^]]*)\]:[0-9]+$/\1/'; echo "$DEPLOY_HOST"; [ -z "$STAGING_HOST" ] || echo "$STAGING_HOST"; } \
+            | grep -E '^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$' | sort -u)"
+          # Once per server: a name and its IP address are the same one (the
+          # name kept).
+          unique="" seen=" "
+          for host in $(grep -v '^[0-9.]*$' <<< "$servers") $(grep '^[0-9.]*$' <<< "$servers"); do
+            ip="$(getent ahostsv4 "$host" | awk 'NR == 1 {print $1}')"
+            [[ $seen == *" ${ip:-$host} "* ]] && continue
+            seen+="${ip:-$host} " unique+="$host "
+          done
+          servers="$unique"
+          {
+            echo "TARGET=$DEPLOY_USER@$DEPLOY_HOST"
+            echo "REMOTE_DIR=/srv/suitecrm/$APP_SLUG"
+            echo "SERVERS=$servers"
+          } >> "$GITHUB_ENV"
+          echo "app_slug=$APP_SLUG" >> "$GITHUB_OUTPUT"
+          echo "Retrait de $APP_SLUG (prod sur $DEPLOY_HOST). Serveurs connus : $servers"
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      # The devkit version of the project (composer.lock), for deploy/server.sh
+      # and deploy/dns.sh.
+      - name: Set up PHP and Composer
+        uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # 2.40.0
+        with:
+          php-version: '8.4'
+          tools: composer
+          coverage: none
+
+      - name: Install the devkit
+        env:
+          COMPOSER_ROOT_VERSION: dev-main
+        run: composer install --no-interaction --no-progress
+
+      - name: Configure SSH
+        env:
+          DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          DEPLOY_KNOWN_HOSTS: ${{ vars.DEPLOY_KNOWN_HOSTS }}
+        run: |
+          install -m 700 -d ~/.ssh
+          printf '%s\n' "$DEPLOY_KNOWN_HOSTS" > ~/.ssh/known_hosts
+          ( umask 077 && printf '%s\n' "$DEPLOY_SSH_KEY" > ~/.ssh/id_ed25519 )
+          : > "$RUNNER_TEMP/report"
+
+      - name: Read ${{ vars.APP_SLUG }} on ${{ vars.DEPLOY_HOST }}
+        run: |
+          # shellcheck disable=SC2029 # expanded here on purpose: checked values
+          state="$(ssh -o ConnectTimeout=20 "$TARGET" "if [ -f '$REMOTE_DIR/.env.local' ]; then
+              sed -n -e 's/^APP_ENV=/env=/p' -e 's/^MOVED_TO=/moved=/p' '$REMOTE_DIR/.env.local'
+            else echo absent; fi; test -f /srv/server/Makefile && echo backup=yes; true")" \
+            || { echo "::error::$DEPLOY_HOST ne répond pas, ou refuse la clé de ce dépôt"; exit 1; }
+          if grep -qx absent <<< "$state"; then
+            echo "PROD=absent" >> "$GITHUB_ENV"
+            echo "$APP_SLUG absente de $DEPLOY_HOST : déjà supprimée."
+            exit 0
+          fi
+          [ "$(sed -n 's/^env=//p' <<< "$state" | tail -n 1)" = prod ] \
+            || { echo "::error::$REMOTE_DIR n'est pas une prod : refusé"; exit 1; }
+          moved="$(sed -n 's/^moved=//p' <<< "$state" | tail -n 1)"
+          [ -z "$moved" ] \
+            || { echo "::error::$APP_SLUG a déménagé de $DEPLOY_HOST vers $moved : DEPLOY_HOST n'est pas à jour (le corriger dans le Suite Manager), puis relancer"; exit 1; }
+          echo "PROD=present" >> "$GITHUB_ENV"
+          grep -qx 'backup=yes' <<< "$state" && echo "SERVER_REPO=1" >> "$GITHUB_ENV"
+          true
+
+      # Its backups are kept: one last, as it was before it went.
+      - name: Back up ${{ vars.DEPLOY_HOST }} a last time
+        if: env.PROD == 'present' && inputs.forget_backups == false && env.SERVER_REPO == '1'
+        run: |
+          ssh "$TARGET" 'make -C /srv/server backup@run BACKUP_TAG=pre-retire BACKUP_MAINTENANCE=0' 2>&1 | tee "$RUNNER_TEMP/backup.log"
+          snapshot="$(sed -n 's/^snapshot \([0-9a-f]*\) saved$/\1/p' "$RUNNER_TEMP/backup.log" | tail -n 1)"
+          echo "$DEPLOY_HOST : dernière sauvegarde avant retrait (étiquette pre-retire) : ${snapshot:-?}" >> "$RUNNER_TEMP/report"
+
+      - name: Delete ${{ vars.APP_SLUG }} on ${{ vars.DEPLOY_HOST }}
+        if: env.PROD == 'present'
+        run: |
+          # The devkit's server.sh: the instance's own may be older than close.
+          # Deleted with the directory.
+          scp -q vendor/david-grosskost/suitecrm-devkit/deploy/server.sh "$TARGET:$REMOTE_DIR/server-retire.sh"
+          # shellcheck disable=SC2029 # expanded here on purpose: checked values
+          ssh "$TARGET" "bash '$REMOTE_DIR/server-retire.sh' close '$APP_SLUG'"
+          echo "$DEPLOY_HOST : prod $APP_SLUG arrêtée puis supprimée (conteneurs, /srv/suitecrm/$APP_SLUG)" >> "$RUNNER_TEMP/report"
+
+      - name: Remove the addresses of ${{ vars.APP_SLUG }}
+        env:
+          OVH_APPLICATION_KEY: ${{ secrets.OVH_APPLICATION_KEY }}
+          OVH_APPLICATION_SECRET: ${{ secrets.OVH_APPLICATION_SECRET }}
+          OVH_CONSUMER_KEY: ${{ secrets.OVH_CONSUMER_KEY }}
+          DNS_ZONE: ${{ vars.DNS_ZONE }}
+        run: |
+          ip="$(getent ahostsv4 "$DEPLOY_HOST" | awk 'NR == 1 {print $1}')"
+          [ -n "$ip" ] || { echo "::error::adresse IP de $DEPLOY_HOST introuvable"; exit 1; }
+          dns=vendor/david-grosskost/suitecrm-devkit/deploy/dns.sh
+          for name in "$APP_HOST" "db-$APP_HOST" "mail-$APP_HOST"; do
+            bash "$dns" delete "$name" "$ip"
+          done
+          if [ -n "$OVH_APPLICATION_KEY" ]; then
+            echo "DNS : $APP_HOST, db-$APP_HOST retirées (celles qui menaient à $DEPLOY_HOST)" >> "$RUNNER_TEMP/report"
+          else
+            echo "DNS : pas de clé OVH, adresses de la prod laissées (à retirer chez OVH)" >> "$RUNNER_TEMP/report"
+          fi
+
+      # The other servers: an old copy left by a move goes; a production
+      # running there (a failover) is never touched here.
+      - name: Retire the old copies on the other servers
+        run: |
+          deploy_ip="$(getent ahostsv4 "$DEPLOY_HOST" | awk 'NR == 1 {print $1}')"
+          for host in $SERVERS; do
+            ip="$(getent ahostsv4 "$host" | awk 'NR == 1 {print $1}')"
+            { [ "$host" = "$DEPLOY_HOST" ] || [ "$ip" = "$deploy_ip" ]; } && continue
+            # shellcheck disable=SC2029 # expanded here on purpose: checked values
+            if ! state="$(ssh -o ConnectTimeout=20 "$DEPLOY_USER@$host" "if [ -f '$REMOTE_DIR/.env.local' ]; then
+                sed -n -e 's/^APP_ENV=/env=/p' -e 's/^MOVED_TO=/moved=/p' '$REMOTE_DIR/.env.local'
+              else echo absent; fi")"; then
+              echo "::warning::$host ne répond pas, ou refuse la clé : pas vérifié"
+              echo "$host : ⚠️ pas vérifié (injoignable, ou clé refusée) : chercher /srv/suitecrm/$APP_SLUG à la main" >> "$RUNNER_TEMP/report"
+              continue
+            fi
+            if grep -qx absent <<< "$state"; then
+              continue
+            fi
+            moved="$(sed -n 's/^moved=//p' <<< "$state" | tail -n 1)"
+            if [ "$(sed -n 's/^env=//p' <<< "$state" | tail -n 1)" = prod ] && [ -n "$moved" ]; then
+              scp -q vendor/david-grosskost/suitecrm-devkit/deploy/server.sh "$DEPLOY_USER@$host:$REMOTE_DIR/server-retire.sh"
+              # shellcheck disable=SC2029 # expanded here on purpose: checked values
+              ssh "$DEPLOY_USER@$host" "bash '$REMOTE_DIR/server-retire.sh' retire '$APP_SLUG'"
+              echo "$host : ancienne copie $APP_SLUG (déménagée vers $moved) supprimée" >> "$RUNNER_TEMP/report"
+            else
+              echo "::warning::$host a une instance $APP_SLUG en service (bascule de secours ?) : laissée, à voir à la main"
+              echo "$host : ⚠️ $APP_SLUG en service ici (bascule de secours ?) : laissée, à arrêter et supprimer à la main" >> "$RUNNER_TEMP/report"
+              echo "ATTENTION=1" >> "$GITHUB_ENV"
+            fi
+          done
+
+      # make instance@forget of the server repository, through the deploy
+      # user's sudo rule (make sudo@install), as the owner of /srv/server.
+      - name: Forget the backups
+        if: inputs.forget_backups
+        run: |
+          script=/srv/server/.make/scripts/instance/forget.sh
+          for host in $SERVERS; do
+            # shellcheck disable=SC2029,SC2016 # expanded here on purpose: checked values
+            if ! owner="$(ssh -o ConnectTimeout=20 "$DEPLOY_USER@$host" "if [ -f '$script' ]; then
+                owner=\$(stat -c %U '$script') && sudo -n -l -u \"\$owner\" '$script' '$APP_SLUG' >/dev/null 2>&1 && echo \"\$owner\"; fi; true")"; then
+              echo "::warning::$host ne répond pas, ou refuse la clé : sauvegardes non oubliées"
+              echo "$host : ⚠️ sauvegardes non oubliées (injoignable) : sur le serveur, cd /srv/server && make instance@forget INSTANCE=$APP_SLUG, puis INSTANCE=staging-$APP_SLUG" >> "$RUNNER_TEMP/report"
+              continue
+            fi
+            if [ -z "$owner" ]; then
+              echo "::warning::$host : instance@forget n'y est pas installé (dépôt server à jour et make sudo@install) : sauvegardes non oubliées"
+              echo "$host : ⚠️ instance@forget absent : sur le serveur, cd /srv/server && git pull --ff-only && make sudo@install, puis make instance@forget INSTANCE=$APP_SLUG et INSTANCE=staging-$APP_SLUG" >> "$RUNNER_TEMP/report"
+              continue
+            fi
+            for instance in "$APP_SLUG" "staging-$APP_SLUG"; do
+              # shellcheck disable=SC2029 # expanded here on purpose: checked values
+              if ssh "$DEPLOY_USER@$host" "sudo -n -u '$owner' '$script' '$instance'" 2>&1 | tee "$RUNNER_TEMP/forget.log"; then
+                sed -n '/^  Oublié de /,$p' "$RUNNER_TEMP/forget.log" | sed -n "s/^  - /$host : $instance, /p" >> "$RUNNER_TEMP/report"
+              else
+                echo "::warning::$host : oubli de $instance incomplet (voir le journal de l'étape)"
+                sed -n '/^  Oublié de /,$p' "$RUNNER_TEMP/forget.log" | sed -n "s/^  - /$host : $instance, /p" >> "$RUNNER_TEMP/report"
+                grep -q 'tourne sur ce serveur' "$RUNNER_TEMP/forget.log" \
+                  && echo "$host : ⚠️ $instance tourne ici : sauvegardes gardées" >> "$RUNNER_TEMP/report"
+                grep -q 'tourne sur ce serveur\|^  Oublié de ' "$RUNNER_TEMP/forget.log" \
+                  || echo "$host : ⚠️ oubli de $instance en échec : sur le serveur, cd /srv/server && make instance@forget INSTANCE=$instance" >> "$RUNNER_TEMP/report"
+                echo "ATTENTION=1" >> "$GITHUB_ENV"
+              fi
+            done
+          done
+
+      - name: Summary
+        if: always()
+        run: |
+          {
+            if [ "${{ job.status }}" = success ] && [ "${ATTENTION:-}" != 1 ]; then
+              echo "✅ $APP_SLUG retiré des serveurs."
+            elif [ "${{ job.status }}" = success ]; then
+              echo "⚠️ $APP_SLUG retiré, avec des points à reprendre à la main (⚠️ ci-dessous)."
+            else
+              echo "❌ Retrait de ${APP_SLUG:-?} non terminé : voir les étapes, puis relancer (ce qui est déjà fait est sauté)."
+            fi
+            echo ""
+            echo "**Staging**"
+            echo ""
+            if [ -n "$STAGING_REPORT" ]; then
+              printf '%s\n' "$STAGING_REPORT" | sed 's/^/- /'
+            else
+              echo "- pas de compte rendu"
+            fi
+            echo ""
+            echo "**Prod**"
+            echo ""
+            if [ "${PROD:-}" = absent ]; then
+              echo "- $DEPLOY_HOST : prod $APP_SLUG déjà absente"
+            fi
+            if [ -s "$RUNNER_TEMP/report" ]; then
+              sed 's/^/- /' "$RUNNER_TEMP/report"
+            fi
+            [ "$FORGET" = true ] || echo "- Sauvegardes et copies de secours **gardées** (case décochée) : elles suivent la rétention de chaque serveur."
+            echo ""
+            echo "Reste à faire (Suite Manager) : retirer la clé de déploiement du client des serveurs (« Autoriser une clé », mode revoke, suitecrm-core), puis le dépôt et son image. Voir docs/workflows.md du devkit, « Retirer un client »."
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Remove the SSH key
+        if: always()
+        run: rm -f ~/.ssh/id_ed25519 "$RUNNER_TEMP/backup.log" "$RUNNER_TEMP/forget.log"

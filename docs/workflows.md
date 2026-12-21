@@ -31,6 +31,7 @@ en tête du fichier du workflow.
 | `zap.yml` | planifié (hebdomadaire) | scan passif OWASP ZAP d'une instance en ligne ; échoue sur une alerte à haut risque |
 | `authorize-key.yml` | à la demande, depuis suitecrm-core (approbation) | autorise ou retire la clé de déploiement d'un dépôt client sur les serveurs |
 | `move.yml` | à la demande, depuis le Suite Manager (approbation de la prod) | déménage la prod ou le staging d'un client vers un autre serveur ; coupure courte pour une prod, l'ancienne instance reste arrêtée |
+| `retire.yml` | à la demande, depuis le Suite Manager (approbation de la prod) | retire un client des serveurs : staging, prod et adresses, ancienne copie d'un déménagement, sauvegardes et copies de secours |
 
 ## Sans Docker Hub
 
@@ -534,6 +535,61 @@ Pas de données à garder : c'est une copie de la prod.
 
 Si la copie échoue, le staging tourne sur le nouveau serveur, vide de données : relancer
 « Staging » avec la copie, une fois `DEPLOY_HOST` de l'environnement `staging` changé.
+
+## Retirer un client
+
+« Retirer le client » (`retire.yml`, appelé par le workflow du même nom du dépôt client,
+lancé par le Suite Manager ou à la main dans *Actions*, sur `main`) efface un client des
+serveurs, à la fin d'un essai ou d'un contrat. Entrées :
+
+- **confirmation** : le nom de la prod (`APP_SLUG`), retapé ;
+- **supprimer aussi les sauvegardes** : cochée par défaut. Décochée, les sauvegardes et
+  les copies de secours restent (elles suivent la rétention de chaque serveur), et une
+  dernière sauvegarde est faite avant la suppression (étiquette `pre-retire`).
+
+Dans l'ordre :
+
+1. **Le staging** (environnement `staging`, `staging-<client>`), s'il existe, et ses
+   adresses (`staging-…`, `mail-…`, `db-…`). Sans approbation : c'est une copie de la
+   prod, qui se recrée. Refusé si le staging du dépôt n'est pas `staging-<confirmation>`.
+2. **La prod**, après **l'approbation de l'environnement `production`** : sur son
+   serveur (`DEPLOY_HOST`), arrêtée puis supprimée avec ses données (`server.sh close`),
+   puis ses adresses (`…` et `db-…`, celles qui mènent à ce serveur, `deploy/dns.sh`).
+   Refusé si l'instance de `DEPLOY_HOST` a déménagé (`MOVED_TO`) : `DEPLOY_HOST` n'est
+   alors pas à jour.
+3. **Une ancienne copie** laissée par un déménagement (`MOVED_TO`), sur un autre serveur
+   de `DEPLOY_KNOWN_HOSTS` : supprimée (`server.sh retire`). Une prod **en service** sur
+   un autre serveur (une bascule de secours) n'est jamais touchée : le résumé la signale.
+4. **Les sauvegardes**, si la case est cochée : `make instance@forget` du dépôt `server`,
+   pour la prod et le staging, sur chaque serveur de `DEPLOY_KNOWN_HOSTS` et celui du
+   staging. Il oublie l'instance dans les sauvegardes restic du serveur (les autres
+   instances n'y sont jamais touchées), supprime le dump de sa base et ses copies sur
+   les serveurs de secours. Il refuse une instance en marche. Il passe par la règle
+   `sudo` de l'utilisateur `deploy` (`make sudo@install` sur chaque serveur, dépôt
+   `server`, `docs/sauvegardes.md`) : sans elle, le workflow le dit, donne la commande à
+   lancer à la main, et continue.
+
+Chaque étape se relance : une instance déjà absente, une adresse déjà retirée, une
+sauvegarde déjà oubliée ne sont pas des erreurs. Le résumé du job liste ce qui a été
+effacé, serveur par serveur, et marque d'un ⚠️ ce qui reste à faire à la main.
+
+**À la main, si le résumé le demande** (sur le serveur nommé, avec l'utilisateur du
+serveur) :
+
+```bash
+cd /srv/server && git pull --ff-only && make sudo@install          # une fois par serveur
+make instance@forget INSTANCE=<client>
+make instance@forget INSTANCE=staging-<client>
+```
+
+Une prod en service sur un serveur de secours : `make instance@stop INSTANCE=<client>`,
+puis `cd /srv/suitecrm/<client> && bash server.sh close <client>`, puis
+`make instance@forget INSTANCE=<client>`. Un serveur que `DEPLOY_KNOWN_HOSTS` ne liste
+pas n'est pas vu : y chercher `/srv/suitecrm/<client>`.
+
+**Ensuite, hors de ce workflow** (le Suite Manager) : retirer la clé de déploiement du
+client des serveurs (`authorize-key.yml`, mode `revoke`, dans suitecrm-core), puis
+supprimer le dépôt et son image.
 
 ## Support d'un client
 

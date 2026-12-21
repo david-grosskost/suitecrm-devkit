@@ -87,6 +87,9 @@
 # move-discard: on the new server, after a failure before the address
 #           switched: deletes the unfinished copy (MOVE_FROM without
 #           MOVED_IN_AT), given its name again.
+# close:    the end of a client (retire.yml): stops its production, then
+#           deletes it, data included, given its name again. Never a moved
+#           one (MOVED_TO: retire).
 # retire:   on the old server, later: deletes the stopped instance of a
 #           finished move (MOVED_TO), data included, given its name again.
 #
@@ -110,6 +113,7 @@
 # @usage MOVE_TO=vps-hostinger.example.com bash server.sh move-done
 # @usage bash server.sh move-discard cyclo-simon
 # @usage bash server.sh retire cyclo-simon
+# @usage bash server.sh close cyclo-simon
 set -euo pipefail
 cd "$(dirname "$0")"
 
@@ -811,6 +815,20 @@ retire () {
   delete_instance retire "${1:-}"
 }
 
+# The end of a client (retire.yml): its production stops, then goes with its
+# data. The backups are forgotten apart (make instance@forget, server
+# repository).
+close () {
+  load_production close
+  [ -z "$(env_value "$LOCAL_ENV_FILE" MOVED_TO)" ] \
+    || die "close : $APP_SLUG a déménagé vers $(env_value "$LOCAL_ENV_FILE" MOVED_TO) : server.sh retire"
+  [ "${1:-}" = "$APP_SLUG" ] \
+    || die "close : confirmer en redonnant le nom de l'instance, $APP_SLUG (reçu « ${1:-} »)"
+  info "Arrêt de $APP_SLUG ($APP_HOST)"
+  compose stop
+  delete_instance close "$1"
+}
+
 case "${1:-}" in
   deploy) deploy ;;
   rollback) rollback "${2:-}" ;;
@@ -830,5 +848,6 @@ case "${1:-}" in
   move-done) move_done ;;
   move-discard) move_discard "${2:-}" ;;
   retire) retire "${2:-}" ;;
-  *) die "usage : server.sh deploy|rollback [version]|seed [seeder …]|extensions <slug …>|user|prospect|logo <fichier>|remove <démo>|capture|restore|refresh|move-prepare|move-out|move-in|move-cancel|move-done|move-discard <instance>|retire <instance>" ;;
+  close) close "${2:-}" ;;
+  *) die "usage : server.sh deploy|rollback [version]|seed [seeder …]|extensions <slug …>|user|prospect|logo <fichier>|remove <démo>|capture|restore|refresh|move-prepare|move-out|move-in|move-cancel|move-done|move-discard <instance>|retire <instance>|close <instance>" ;;
 esac
