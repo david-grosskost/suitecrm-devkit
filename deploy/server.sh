@@ -65,6 +65,31 @@
 #           and passwords are the production's. Run again at will. A staging
 #           only.
 #
+# The move of a production to another server (move.yml), with a short cut:
+#
+# move-prepare: on the new server, next to the .env.local of the old one
+#           (copied by move.yml, secrets included): marks the incoming move
+#           (MOVE_FROM), then deploys the same version with the same
+#           passwords. Its administrator gets a random password until the
+#           data arrives: the copied one may be a known marker.
+# move-out: on the old server, the cut: stops the instance (the database
+#           last, once dumped), and writes into capture/ its database and its
+#           files (custom/, upload/, config_override.php).
+# move-in:  on the new server, puts that capture in place: database and
+#           files, extensions again, quick repair. Nothing removed, no
+#           password changed: a new mode, unlike restore. Only on an instance
+#           prepared by move-prepare, once (MOVED_IN_AT).
+# move-cancel: on the old server, after a failure before the address
+#           switched: starts the instance again, as before.
+# move-done: on the old server, once the address leads to the new one: keeps
+#           the instance stopped, never deleted, marked MOVED_TO; deploy then
+#           refuses it.
+# move-discard: on the new server, after a failure before the address
+#           switched: deletes the unfinished copy (MOVE_FROM without
+#           MOVED_IN_AT), given its name again.
+# retire:   on the old server, later: deletes the stopped instance of a
+#           finished move (MOVED_TO), data included, given its name again.
+#
 # @usage APP_ENV=demo APP_SLUG=demo-core APP_HOST=demo-core.example.com \
 #          APP_VERSION=0.2.0 bash server.sh deploy
 # @usage bash server.sh rollback [0.2.0]
@@ -78,6 +103,13 @@
 # @usage bash server.sh capture
 # @usage bash server.sh restore
 # @usage bash server.sh refresh
+# @usage MOVE_FROM=vps-ovh.example.com bash server.sh move-prepare
+# @usage bash server.sh move-out
+# @usage bash server.sh move-in
+# @usage bash server.sh move-cancel
+# @usage MOVE_TO=vps-hostinger.example.com bash server.sh move-done
+# @usage bash server.sh move-discard cyclo-simon
+# @usage bash server.sh retire cyclo-simon
 set -euo pipefail
 cd "$(dirname "$0")"
 
@@ -125,6 +157,22 @@ set_env_value () {
   else
     printf '%s=%s\n' "$2" "$3" >> "$1"
   fi
+}
+
+# Removes KEY= from an env file, if there.
+#
+# @param string $1 File
+# @param string $2 Key
+unset_env_value () {
+  grep -v "^$2=" "$1" > "$1.tmp" || true
+  cat "$1.tmp" > "$1"
+  rm -f "$1.tmp"
+}
+
+# Tells whether this instance is the new copy of a move not yet finished
+# (move-prepare done, move-in not yet).
+incoming_move () {
+  [ -n "$(env_value "$LOCAL_ENV_FILE" MOVE_FROM)" ] && [ -z "$(env_value "$LOCAL_ENV_FILE" MOVED_IN_AT)" ]
 }
 
 # Generates the secrets of .env.local: every key whose value is change-me in
@@ -198,6 +246,11 @@ deploy () {
     [ -n "${!key:-}" ] || die "$key manquant"
   done
   [[ $APP_SLUG =~ ^[a-z0-9][a-z0-9-]*$ ]] || die "APP_SLUG invalide : $APP_SLUG"
+  # A production moved to another server stays stopped here: deploying it
+  # would run it twice (DEPLOY_HOST not changed yet?).
+  if [ -f "$LOCAL_ENV_FILE" ] && [ -n "$(env_value "$LOCAL_ENV_FILE" MOVED_TO)" ]; then
+    die "$APP_SLUG a déménagé vers $(env_value "$LOCAL_ENV_FILE" MOVED_TO) le $(env_value "$LOCAL_ENV_FILE" MOVED_AT) : refusé ici (DEPLOY_HOST à mettre à jour)"
+  fi
 
   if [ ! -f "$LOCAL_ENV_FILE" ]; then
     # Created unreadable by others: it holds the passwords.
@@ -249,11 +302,18 @@ deploy () {
   # Values are passed by name (-e KEY): nothing is printed.
   read_env_file .env
   read_env_file "$LOCAL_ENV_FILE"
+  # The new copy of a moving production is installed only to receive its
+  # data: the copied ADMIN_PASSWORD may be the known replaced-at-first-login,
+  # so its administrator gets a random one meanwhile (gone with move-in).
+  if incoming_move; then
+    ADMIN_PASSWORD="$(openssl rand -hex 24)"
+    export ADMIN_PASSWORD
+  fi
   docker exec -u www-data \
     -e DB_NAME -e DB_USER -e DB_PASSWORD -e APP_HOST -e ADMIN_USER -e ADMIN_PASSWORD \
     "$APP_SLUG-app" suitecrm-install
 
-  forget_admin_password
+  incoming_move || forget_admin_password
   info "Déployé : https://$APP_HOST ($APP_VERSION)"
 }
 
@@ -458,18 +518,18 @@ logo () {
   rm -f "$file"
 }
 
-remove () {
+# Deletes this instance, data included: its containers, its volumes and its
+# directory. The callers check what may be deleted.
+#
+# @param string $1 Command name, for error messages
+# @param string $2 Name given again as a confirmation
+delete_instance () {
   local dir
   dir="$(pwd)"
-  [ -f "$LOCAL_ENV_FILE" ] || die "remove : $LOCAL_ENV_FILE absent : rien à supprimer ici"
-  read_env_file .env
-  read_env_file "$LOCAL_ENV_FILE"
-  [ "${APP_ENV:-}" = demo ] && [[ $APP_SLUG =~ ^(demo|staging)- ]] \
-    || die "remove : réservé aux démos et aux stagings (APP_ENV=${APP_ENV:-vide}, APP_SLUG=$APP_SLUG)"
-  [ "${1:-}" = "$APP_SLUG" ] \
-    || die "remove : confirmer en redonnant le nom de l'instance, $APP_SLUG (reçu « ${1:-} »)"
+  [ "$2" = "$APP_SLUG" ] \
+    || die "$1 : confirmer en redonnant le nom de l'instance, $APP_SLUG (reçu « $2 »)"
   [ "$dir" = "/srv/suitecrm/$APP_SLUG" ] \
-    || die "remove : dossier inattendu $dir (attendu /srv/suitecrm/$APP_SLUG)"
+    || die "$1 : dossier inattendu $dir (attendu /srv/suitecrm/$APP_SLUG)"
 
   info "Suppression de $APP_SLUG ($APP_HOST)"
   compose down --remove-orphans --volumes
@@ -482,6 +542,15 @@ remove () {
   cd /
   rm -rf "$dir"
   info "$APP_SLUG supprimée."
+}
+
+remove () {
+  [ -f "$LOCAL_ENV_FILE" ] || die "remove : $LOCAL_ENV_FILE absent : rien à supprimer ici"
+  read_env_file .env
+  read_env_file "$LOCAL_ENV_FILE"
+  [ "${APP_ENV:-}" = demo ] && [[ $APP_SLUG =~ ^(demo|staging)- ]] \
+    || die "remove : réservé aux démos et aux stagings (APP_ENV=${APP_ENV:-vide}, APP_SLUG=$APP_SLUG)"
+  delete_instance remove "${1:-}"
 }
 
 capture () {
@@ -615,6 +684,133 @@ refresh () {
   info "Staging à jour : https://$APP_HOST (comptes et mots de passe de la prod, e-mails dans Mailpit)"
 }
 
+# Loads .env and .env.local of a production, for the move commands.
+#
+# @param string $1 Command name, for error messages
+load_production () {
+  [ -f "$LOCAL_ENV_FILE" ] || die "$1 : $LOCAL_ENV_FILE absent : instance jamais déployée"
+  read_env_file .env
+  read_env_file "$LOCAL_ENV_FILE"
+  [ "${APP_ENV:-}" = prod ] || die "$1 : réservé à une prod (APP_ENV=${APP_ENV:-vide})"
+}
+
+# Fails unless a server name is one: a DNS name or an IPv4 address.
+#
+# @param string $1 Command name, for error messages
+# @param string $2 Variable name
+# @param string $3 Value
+require_host () {
+  [[ $3 =~ ^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$ ]] || die "$1 : $2 invalide : « $3 »"
+}
+
+move_prepare () {
+  load_production move-prepare
+  require_host move-prepare MOVE_FROM "${MOVE_FROM:-}"
+  [ -z "$(env_value "$LOCAL_ENV_FILE" MOVED_TO)" ] \
+    || die "move-prepare : $LOCAL_ENV_FILE d'une instance déjà déménagée (MOVED_TO)"
+  [ -n "${APP_VERSION:-}" ] || die "move-prepare : APP_VERSION absent de $LOCAL_ENV_FILE"
+  # From a server it may have moved to before: this move only counts.
+  set_env_value "$LOCAL_ENV_FILE" MOVE_FROM "$MOVE_FROM"
+  unset_env_value "$LOCAL_ENV_FILE" MOVED_IN_AT
+  info "Déménagement de $APP_SLUG depuis $MOVE_FROM : installation de $APP_VERSION ici, pas encore exposée."
+  export APP_ENV APP_SLUG APP_HOST APP_VERSION
+  deploy
+}
+
+move_out () {
+  load_production move-out
+  [ -z "$(env_value "$LOCAL_ENV_FILE" MOVED_TO)" ] \
+    || die "move-out : $APP_SLUG a déjà déménagé vers $(env_value "$LOCAL_ENV_FILE" MOVED_TO)"
+  [ "$(docker inspect -f '{{.State.Running}}' "$APP_SLUG-db" 2>/dev/null)" = true ] \
+    || die "move-out : base $APP_SLUG-db arrêtée ou absente"
+  rm -rf capture
+  ( umask 077 && mkdir capture )
+
+  # The cut: nobody writes any more (users, schedulers, phpMyAdmin).
+  info "Arrêt de $APP_SLUG ($APP_HOST) pour son déménagement"
+  compose stop app cron phpmyadmin
+  # Credentials read inside the database container: nothing is printed.
+  docker exec "$APP_SLUG-db" sh -c 'MYSQL_PWD="$MARIADB_PASSWORD" mariadb-dump --single-transaction --quick --routines --triggers --no-tablespaces -u"$MARIADB_USER" "$MARIADB_DATABASE"' \
+    | gzip > capture/db.sql.gz
+  # The files, read by a container of the same image (the app is stopped).
+  docker run --rm -v "$(pwd)/data/app:/var/www/html:ro" --entrypoint sh "$APP_IMAGE:$APP_VERSION" \
+    -c 'cd /var/www/html/public/legacy && tar -czf - custom upload $([ -f config_override.php ] && echo config_override.php)' \
+    > capture/files.tar.gz
+  compose stop db
+  if ! gzip -t capture/db.sql.gz || ! gzip -t capture/files.tar.gz; then
+    die "move-out : capture abîmée ; redémarrer l'instance avec move-cancel"
+  fi
+  info "Base : $(du -h capture/db.sql.gz | cut -f1), fichiers : $(du -h capture/files.tar.gz | cut -f1). $APP_SLUG arrêtée."
+}
+
+move_cancel () {
+  load_production move-cancel
+  [ -z "$(env_value "$LOCAL_ENV_FILE" MOVED_TO)" ] \
+    || die "move-cancel : $APP_SLUG a déjà déménagé vers $(env_value "$LOCAL_ENV_FILE" MOVED_TO) : la redémarrer ici ferait tourner deux prods"
+  rm -rf capture
+  info "Redémarrage de $APP_SLUG ici, comme avant le déménagement"
+  # The image is already here: no pull, which could fail and keep it down.
+  compose up -d --wait --wait-timeout 300 --remove-orphans
+  info "$APP_SLUG tourne de nouveau ici : https://$APP_HOST"
+}
+
+move_in () {
+  load_instance move-in
+  [ "${APP_ENV:-}" = prod ] || die "move-in : réservé à une prod (APP_ENV=${APP_ENV:-vide})"
+  incoming_move \
+    || die "move-in : $APP_SLUG n'attend pas de déménagement (MOVE_FROM absent, ou MOVED_IN_AT déjà posé) : refusé, pour ne jamais écraser une prod en service"
+  require_capture move-in
+
+  info "Arrivée de $APP_SLUG depuis $(env_value "$LOCAL_ENV_FILE" MOVE_FROM)"
+  import_capture
+  rebuild_after_import
+  compose start cron
+  set_env_value "$LOCAL_ENV_FILE" MOVED_IN_AT "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+  rm -rf capture
+  info "$APP_SLUG en place ici (données, comptes et mots de passe d'avant)."
+}
+
+move_done () {
+  load_production move-done
+  require_host move-done MOVE_TO "${MOVE_TO:-}"
+  # Stopped already (move-out); again, in case.
+  compose stop
+  set_env_value "$LOCAL_ENV_FILE" MOVED_TO "$MOVE_TO"
+  set_env_value "$LOCAL_ENV_FILE" MOVED_AT "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+  rm -rf capture
+  info "$APP_SLUG arrêtée ici, gardée (MOVED_TO=$MOVE_TO) : à supprimer plus tard avec « server.sh retire $APP_SLUG »."
+}
+
+move_discard () {
+  local dir
+  dir="$(pwd)"
+  if [ ! -f "$LOCAL_ENV_FILE" ]; then
+    # Stopped before its .env.local arrived: files of the release only.
+    [ ! -e data ] || die "move-discard : $LOCAL_ENV_FILE absent mais données présentes : à examiner à la main"
+    [ "${1:-}" = "$(basename "$dir")" ] && [ "$dir" = "/srv/suitecrm/${1:-}" ] \
+      || die "move-discard : confirmer en redonnant le nom de l'instance, $(basename "$dir")"
+    cd /
+    rm -rf "$dir"
+    info "${1:-} : copie inachevée retirée."
+    return 0
+  fi
+  load_production move-discard
+  incoming_move \
+    || die "move-discard : $APP_SLUG n'est pas un déménagement inachevé (MOVE_FROM sans MOVED_IN_AT) : refusé"
+  delete_instance move-discard "${1:-}"
+}
+
+retire () {
+  load_production retire
+  [ -n "$(env_value "$LOCAL_ENV_FILE" MOVED_TO)" ] \
+    || die "retire : $APP_SLUG n'a pas déménagé (MOVED_TO absent) : refusé"
+  if [ "$(docker inspect -f '{{.State.Running}}' "$APP_SLUG-app" 2>/dev/null)" = true ]; then
+    die "retire : $APP_SLUG tourne ici : refusé"
+  fi
+  info "$APP_SLUG a déménagé vers $(env_value "$LOCAL_ENV_FILE" MOVED_TO) le $(env_value "$LOCAL_ENV_FILE" MOVED_AT)."
+  delete_instance retire "${1:-}"
+}
+
 case "${1:-}" in
   deploy) deploy ;;
   rollback) rollback "${2:-}" ;;
@@ -627,5 +823,12 @@ case "${1:-}" in
   capture) capture ;;
   restore) restore ;;
   refresh) refresh ;;
-  *) die "usage : server.sh deploy|rollback [version]|seed [seeder …]|extensions <slug …>|user|prospect|logo <fichier>|remove <démo>|capture|restore|refresh" ;;
+  move-prepare) move_prepare ;;
+  move-out) move_out ;;
+  move-in) move_in ;;
+  move-cancel) move_cancel ;;
+  move-done) move_done ;;
+  move-discard) move_discard "${2:-}" ;;
+  retire) retire "${2:-}" ;;
+  *) die "usage : server.sh deploy|rollback [version]|seed [seeder …]|extensions <slug …>|user|prospect|logo <fichier>|remove <démo>|capture|restore|refresh|move-prepare|move-out|move-in|move-cancel|move-done|move-discard <instance>|retire <instance>" ;;
 esac
