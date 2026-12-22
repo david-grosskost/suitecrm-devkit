@@ -14,7 +14,7 @@ en tête du fichier du workflow.
 
 | Workflow | Quand | Ce qu'il fait |
 |---|---|---|
-| `checks.yml` | chaque pull request | format des commits et du titre, contrôles des hooks sur tous les fichiers, lint, PHPStan, format d'extension, paquet et scanner, module Angular, tests unitaires, failles des dépendances |
+| `checks.yml` | chaque pull request | format des commits et du titre, contrôles des hooks sur tous les fichiers, lint, PHPStan, format d'extension, paquet et scanner, module Angular, tests unitaires, failles des dépendances ; pour une extension, essai d'installation dans SuiteCRM |
 | `regression.yml` | chaque pull request (core, projets clients) | installe le reverse-proxy, une instance neuve avec **toutes** les extensions de l'image et les données de démo, puis `make test@regression` |
 | `release.yml` | chaque push sur `main` | release-please tient à jour la pull request de version ; à son merge : tag, release GitHub, image Docker scannée puis publiée sur GHCR, paquet d'extension joint à la release |
 | `deploy.yml` | à la demande, ou après une release | déploie une version sur un serveur en SSH ; sauvegarde le serveur avant, lance le smoke test après, remet la version précédente en cas d'échec |
@@ -67,8 +67,35 @@ La règle de `main` de chaque dépôt exige que les contrôles passent avant le 
 
 | Dépôt | Contrôles exigés |
 |---|---|
-| extension, devkit | `checks / commit-msg`, `checks / quality` |
-| suitecrm-core, projet client | les mêmes, plus `regression / regression` |
+| devkit | `checks / commit-msg`, `checks / quality` |
+| extension | les mêmes, plus `checks / install` |
+| suitecrm-core, projet client | ceux du devkit, plus `regression / regression` |
+
+## Essai d'installation d'une extension
+
+Le job `install` de `checks.yml` installe l'extension dans un vrai SuiteCRM, puis ouvre
+quelques pages : `make extension@install-check`, détaillé dans
+[Extensions](extensions.md#lessai-dinstallation). Il tourne en parallèle des autres
+contrôles, en 2 à 3 minutes. Un projet sans `extension.json` (core, client, devkit) le passe
+aussitôt.
+
+```yaml
+jobs:
+  checks:
+    uses: david-grosskost/suitecrm-devkit/.github/workflows/checks.yml@v0.45.0
+    with:
+      # Facultatif : des pages de l'extension, une par ligne.
+      install_check_paths: |
+        /legacy/index.php?module=Home&action=index
+      # Facultatif : couper l'essai, pour une extension qui ne s'y prête pas.
+      # install_check: false
+```
+
+Coupé, `checks / install` apparaît « Skipped », et GitHub le compte comme passé.
+
+Il faut le devkit `^0.45` dans `composer.json` **aussi**. Dependabot ouvre une pull request
+par fichier : tant que seuls les workflows sont montés, le job passe avec un avertissement
+« Essai d'installation non fait ».
 
 ## Test de régression dans la CI
 

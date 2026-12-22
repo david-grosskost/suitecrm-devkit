@@ -4,6 +4,26 @@ Les versions du devkit sont des tags posés à la main (voir
 [Développement](docs/developpement.md#version-et-propagation)). Ce fichier commence à la
 v0.40.0 : les versions précédentes sont décrites par les pull requests de GitHub.
 
+## v0.45.0
+
+**Qui est concerné** : **les 9 extensions et le modèle d'extension** (devkit `^0.45`,
+`@v0.45.0`, les deux). Le core et les clients n'ont rien à faire : le nouveau job y passe
+aussitôt.
+
+### Chaque extension est installée dans SuiteCRM par sa CI
+
+Nouveau job `install` de `checks.yml` : il fabrique le paquet de l'extension, l'installe dans
+la dernière image publiée de suitecrm-core, avec une base vide, puis ouvre la connexion, les
+Comptes et l'Administration. Il échoue sur une page en erreur ou une erreur fatale PHP, et
+met les journaux dans le résumé du job. Compter 2 à 3 minutes, en parallèle du reste.
+
+- Sur un poste : `make extension@install-check`.
+- `install_check_paths` ajoute des pages de l'extension, `install_check: false` coupe
+  l'essai. Voir `docs/extensions.md`, « L'essai d'installation ».
+- Tant que `composer.json` reste en `^0.44`, le job passe avec un avertissement, sans essai.
+- Une fois les extensions à jour : ajouter `checks / install` aux contrôles obligatoires de
+  leur règle `main` (`docs/reglages-github.md`).
+
 ## v0.44.1
 
 **Qui est concerné** : personne n'est obligé de suivre. Des corrections de confort, sans

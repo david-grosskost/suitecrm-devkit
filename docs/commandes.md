@@ -182,6 +182,7 @@ Détails dans [Qualité et tests](qualite-et-tests.md).
 | Commande | Rôle |
 |---|---|
 | `extension@validate` | vérifie le format : manifeste `extension.json`, `composer.json`, place des fichiers |
+| `extension@install-check` | installe l'extension dans l'image publiée de suitecrm-core, avec une base vide, et ouvre quelques pages (lancé par la CI) ; `KEEP=1` garde l'instance |
 | `package@build` | fabrique le paquet du Chargeur de module dans `build/<slug>-<version>.zip` |
 | `package@scan` | passe le paquet au scanner du Chargeur de module de SuiteCRM |
 | `front@build` | compile le module Angular de l'extension (`app/` → `public/`, versionné) |
