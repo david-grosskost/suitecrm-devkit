@@ -110,10 +110,13 @@ par fichier : tant que seuls les workflows sont montés, le job passe avec un av
 4. installation de **toutes** les extensions du catalogue de l'image (`packages.php install`),
    pas seulement celles installées d'office ;
 5. `make db@seed` (désactivable : `with: { seed: false }`) ;
-6. `make test@regression`.
+6. `make test@regression` ;
+7. le tableau des écrans dans le résumé du job ; en cas d'échec, captures et traces dans
+   l'artefact `regression`, gardé 7 jours.
 
 En cas d'échec, les dernières lignes des logs du conteneur et de `suitecrm.log` sont
-affichées. Compter 10 à 15 minutes.
+affichées. Compter 6 à 8 minutes, dont 1 à 2 pour les écrans : le reste construit l'image et
+installe SuiteCRM et ses extensions.
 
 ## Release
 

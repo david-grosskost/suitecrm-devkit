@@ -4,6 +4,36 @@ Les versions du devkit sont des tags posés à la main (voir
 [Développement](docs/developpement.md#version-et-propagation)). Ce fichier commence à la
 v0.40.0 : les versions précédentes sont décrites par les pull requests de GitHub.
 
+## v0.46.0
+
+**Qui est concerné** : **suitecrm-core, le modèle de client et chaque client** (devkit
+`^0.46`, `@v0.46.0`, les deux). Les extensions n'ont rien à faire.
+
+### Le test de régression revient, plus rapide et plus complet
+
+`make test@regression` et `regression.yml` parcourent maintenant 15 écrans, en 2 à 7 secondes
+chacun. Il était en pause depuis novembre : chaque écran attendait une minute.
+
+- Un écran est prêt quand SuiteCRM n'affiche plus d'indicateur de chargement, et non plus
+  quand le réseau se tait (`networkidle`) : une extension bavarde ne bloque plus le test.
+- Nouveaux écrans : accueil, Prospects (liste et fiche), agenda, recherche globale, et un
+  Compte enregistré pour de vrai, avec une apostrophe dans son nom. Le formulaire de création
+  des Contacts n'est plus ouvert, pour rester à 15.
+- Un code HTML affiché tel quel (`L&#039;Atelier`) fait échouer l'écran.
+- Une seule connexion pour tous les écrans ; les fiches créées sont supprimées à la fin.
+- Un tableau en français dans le résumé du job, et en cas d'échec l'artefact `regression`
+  (captures et traces). Sur un poste : `.tools/regression/`.
+
+Pour le remettre en route, dans `ci.yml` du core et de chaque client :
+
+```yaml
+  regression:
+    uses: david-grosskost/suitecrm-devkit/.github/workflows/regression.yml@v0.46.0
+```
+
+Puis ajouter `regression / regression` aux contrôles obligatoires de la règle `main`
+(`docs/reglages-github.md`).
+
 ## v0.45.0
 
 **Qui est concerné** : **les 9 extensions et le modèle d'extension** (devkit `^0.45`,

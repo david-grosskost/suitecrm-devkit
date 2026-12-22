@@ -11,8 +11,11 @@ const CREATED = '/tmp/regression-records.json';
 
 export type Created = { module: string; id: string };
 
-/** The lead the setup creates: the demo data has none. */
-export const LEAD = { first_name: 'Camille', last_name: 'Essai-Régression' };
+/**
+ * The lead the setup creates: the demo data has none. With an apostrophe: the
+ * list, the record and the global search (a legacy screen) must show it as is.
+ */
+export const LEAD = { first_name: 'Camille', last_name: "D'Essai-Régression" };
 
 const RAW_LABEL = /\b(?:LBL|LNK|ERR|MSG|NTC)_[A-Z0-9_]{2,}\b/g;
 const PHP_ERROR = /(?:Fatal error|Parse error|Warning|Notice|Deprecated):.{0,300}? on line \d+/g;

@@ -91,10 +91,14 @@ Le mot de passe de l'administrateur doit y figurer.
 
 ### Les tests « fiche » du test de régression sont ignorés (`skipped`)
 
-Le module n'a aucun enregistrement : charger les données de démo (`make db@seed` dans
-suitecrm-core), puis relancer.
+Le module n'a aucun enregistrement : charger les données de démo (`make db@seed`), puis
+relancer.
 
 ### Un écran du test de régression échoue
+
+Sur GitHub : **Details** du job `regression / regression`, puis **Summary** pour le tableau
+(écran, résultat, temps, problème). En bas de la même page, l'artefact `regression` contient
+la capture et la trace de chaque écran en échec. Sur un poste : `.tools/regression/`.
 
 Le message nomme l'écran et la cause :
 
@@ -102,7 +106,12 @@ Le message nomme l'écran et la cause :
   l'extension concernée (ou dans french-locale) ;
 - `erreur PHP : …` ou `HTTP 500` : regarder `make app@logs` et `public/legacy/suitecrm.log`
   dans le conteneur ;
-- `toBeVisible … hidden` ou délai dépassé : l'écran n'a pas affiché ce qu'il devait ;
+- `erreur JavaScript : … (/extensions/<slug>/…)` : l'adresse entre parenthèses dit quelle
+  extension est en cause ; sans `/extensions/`, c'est SuiteCRM ;
+- `code HTML affiché : L&#039;Atelier` : une valeur encodée deux fois, ou affichée sans être
+  décodée ;
+- `chargement sans fin : scrm-…` : un élément de l'écran charge toujours après 25 secondes ;
+- `toBeVisible` ou délai dépassé : l'écran n'a pas affiché ce qu'il devait ;
   l'ouvrir dans un navigateur pour voir.
 
 ## Module Angular

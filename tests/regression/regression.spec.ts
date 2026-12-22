@@ -97,9 +97,9 @@ test('Recherche globale', async ({ page }) => {
   await page.goto('/#/accounts');
   const box = page.locator('.search-bar-global input').filter({ visible: true }).first();
   await ready(page, box);
-  await box.fill(LEAD.last_name);
+  await box.fill(LEAD.first_name);
   await box.press('Enter');
-  await ready(page, legacy(page).getByRole('link', { name: LEAD.last_name }).first());
+  await ready(page, legacy(page).getByRole('link', { name: /Essai-Régression/ }).first());
   await expectClean(page, 'recherche globale');
 });
 
