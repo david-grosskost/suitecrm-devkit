@@ -120,16 +120,23 @@ export async function openScreen(page: Page, route: string, expected: Locator, s
   await expectClean(page, screen);
 }
 
-// SuiteCRM's own API, as its pages call it.
+// SuiteCRM's own API, called from the page as its screens do: the browser
+// knows the address of the instance (HOST_RESOLVER_RULES), Node.js does not.
 async function graphql(page: Page, query: string, input: object): Promise<any> {
   const token = (await page.context().cookies()).find((cookie) => cookie.name === 'XSRF-TOKEN')?.value ?? '';
-  const answer = await page.request.post('/api/graphql', {
-    headers: { 'X-XSRF-TOKEN': decodeURIComponent(token) },
-    data: { query, variables: { input } },
-  });
-  const body = await answer.json().catch(() => ({}));
-  if (!answer.ok() || body.errors) {
-    throw new Error(`API de SuiteCRM : HTTP ${answer.status()} ${JSON.stringify(body.errors ?? '')}`);
+  const { status, body } = await page.evaluate(
+    async ([header, payload]) => {
+      const answer = await fetch('/api/graphql', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-XSRF-TOKEN': header },
+        body: payload,
+      });
+      return { status: answer.status, body: await answer.json().catch(() => ({})) };
+    },
+    [decodeURIComponent(token), JSON.stringify({ query, variables: { input } })],
+  );
+  if (status !== 200 || body.errors) {
+    throw new Error(`API de SuiteCRM : HTTP ${status} ${JSON.stringify(body.errors ?? '')}`);
   }
   return body.data;
 }
