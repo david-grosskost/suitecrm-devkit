@@ -88,7 +88,7 @@ finish () {
     collect_logs
     {
       printf '\n  ✘ %s %s ne passe pas l'\''essai d'\''installation. Étape : %s\n' "$slug" "${version:-}" "$step"
-      if grep -hE "$ERRORS" "$work"/*.log 2>/dev/null | sort -u | head -n 10 > "$work/errors.txt" && [ -s "$work/errors.txt" ]; then
+      if grep -hE "$ERRORS" "$work"/*.log 2>/dev/null | sed -E 's/^.*(PHP (Fatal|Parse) error)/\1/' | sort -u | head -n 10 > "$work/errors.txt" && [ -s "$work/errors.txt" ]; then
         printf '\n  Erreurs PHP :\n'
         cut -c1-600 "$work/errors.txt" | sed 's/^/    /'
       fi

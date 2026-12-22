@@ -79,6 +79,53 @@ Le scanner est celui de SuiteCRM : il refuse notamment les fonctions d'accès au
 et l'exécution de commandes. Une extension qui ne le passe pas ne s'installerait pas sur une
 instance où le scan est actif.
 
+## L'essai d'installation
+
+```bash
+make extension@install-check                        # dernière image publiée de suitecrm-core
+make extension@install-check CORE_VERSION=0.34.1    # une version précise
+make extension@install-check KEEP=1                 # garde l'instance, pour regarder dedans
+```
+
+Les autres contrôles lisent le code ; celui-ci **installe** l'extension, comme une instance :
+
+1. le paquet est fabriqué depuis la branche (`package@build`), avec ceux des extensions
+   demandées par `composer.json` (`require`), dans leur dernière version acceptée ;
+2. l'image publiée de suitecrm-core démarre avec une base vide, comme une démo neuve : les
+   extensions d'office, ni données de démo, ni Mailpit ;
+3. le paquet s'installe avec la commande de `server.sh extensions` (`packages.php`), puis
+   réparation rapide ;
+4. des pages sont ouvertes : connexion (avec la configuration et les libellés qu'elle
+   charge), puis, en administrateur, listes déroulantes, Comptes et Administration, et celles
+   de `INSTALL_CHECK_PATHS`.
+
+Il échoue si une page ne répond pas HTTP 200, ou si les journaux contiennent
+`PHP Fatal error`, `PHP Parse error` ou `Uncaught`. L'image n'écrit pas les erreurs PHP dans
+ses journaux (`log_errors` à `Off`) : l'essai l'active pour lui.
+
+Une adresse de `INSTALL_CHECK_PATHS` commence par `/legacy/` ou `/api/`. Une adresse avec
+`#` (écrans SuiteCRM 8) est refusée : ce qui suit `#` ne va jamais jusqu'au serveur.
+
+**Ce qu'il ne voit pas** : une erreur JavaScript, une extension qui en casse une autre (c'est
+le [test de régression](qualite-et-tests.md#test-de-régression) du core), ou la mise à jour
+depuis une ancienne version.
+
+### Lire un échec
+
+Dans la pull request, **Details** de `checks / install`, puis **Summary** : l'étape en échec,
+les erreurs PHP avec leur fichier et leur ligne, et la fin des journaux.
+
+| Étape | Où chercher |
+|---|---|
+| préparation du catalogue, démarrage de l'image | pas l'extension : GHCR ou Docker ; relancer le job |
+| installation de SuiteCRM | `french-locale` et `upstream-fixes` s'installent là, comme sur une instance neuve |
+| installation de l'extension | fichiers de `legacy/Extension/`, `database/install.php` |
+| ouverture des pages | la ligne ✘ dit quelle page ; l'erreur PHP dit pourquoi |
+| erreurs PHP dans les journaux | les pages répondent, mais une erreur a été notée |
+
+Un fichier `custom/…/Ext/…ext.php` est assemblé par SuiteCRM à partir de ceux de
+`legacy/Extension/…` : la ligne indiquée est celle du fichier assemblé.
+
 ## Le module Angular
 
 Pour une extension qui modifie l'interface de SuiteCRM 8 (rail de navigation, thème,

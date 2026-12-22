@@ -179,7 +179,7 @@ jobs:
         run: make security@deps
 
   # Extensions: what the checks above cannot see, an extension that breaks
-  # SuiteCRM once installed (french-locale 0.1.2: HTTP 500, every check green).
+  # SuiteCRM once installed.
   # Installs its package in the latest published image of suitecrm-core, as an
   # instance does, then opens a few pages: make extension@install-check. A job
   # of its own, in parallel. The projects without extension.json pass at once.
