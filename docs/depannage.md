@@ -112,3 +112,11 @@ Le message nomme l'écran et la cause :
 Il prépare les sources de SuiteCRM (2,5 Go) dans le volume Docker
 `suitecrm-front-<version>` : quelques minutes la première fois, moins d'une minute ensuite.
 Pour repartir de zéro : `docker volume rm suitecrm-front-<version>`.
+
+### « le volume Docker suitecrm-front-… est abîmé »
+
+Les dépendances Node.js gardées dans le volume sont incomplètes ou illisibles (Docker
+arrêté pendant une installation, disque plein…). Le code de l'extension n'est pas en
+cause : lancer la commande affichée, `docker volume rm suitecrm-front-<version> && make
+front@build`. Le volume est recréé en quelques minutes ; il ne contient que des sources
+téléchargées, rien à sauvegarder.

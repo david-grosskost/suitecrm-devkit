@@ -20,6 +20,9 @@ label="${NAME:-}"
 dir=.tools/dumps
 mkdir -p "$dir"
 file="$dir/$APP_SLUG-$(date +%Y%m%d-%H%M%S)${label:+-$label}.sql.gz"
+# Whatever happens (failure, Ctrl+C), no half-written dump is left behind; the
+# error itself stays the one printed by the failing command.
+trap 'rm -f "$file.tmp"' EXIT
 
 info "Dump de la base de $APP_SLUG..."
 # Single quotes: expanded inside the container, not here.
