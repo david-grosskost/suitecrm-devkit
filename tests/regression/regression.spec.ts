@@ -1,7 +1,8 @@
 // The main screens of SuiteCRM still work with every installed extension, all
 // together. Each screen fails on: an uncaught JavaScript error, a server
-// error (HTTP 5xx), a PHP error printed in the page, or a raw label key
-// (LBL_…, LNK_…), the sign of a broken translation. The legacy screens
+// error (HTTP 5xx), a PHP error printed in the page, a raw label key (LBL_…,
+// LNK_…), the sign of a broken translation, or an HTML code read as it is
+// (&#039;). The legacy screens
 // (iframe) are checked too. Console errors that are not uncaught are noted,
 // not failed: SuiteCRM logs some on its own.
 //
@@ -64,13 +65,24 @@ test('Comptes : création et enregistrement', async ({ page }) => {
   await expectClean(page, 'enregistrement du Compte');
 });
 
-// Same record, opened again: its name as it was typed, not L&#039;Atelier.
+// Same record, opened again: its name as it was typed, not L&#039;Atelier, in
+// the record, in its form and in the list. SuiteCRM stores it encoded.
 test('Comptes : apostrophe dans le nom', async ({ page }) => {
   test.skip(accountUrl === '', 'le Compte de test n’a pas été enregistré');
   await page.goto(accountUrl);
   const name = page.locator('.record-view-name-label');
   await ready(page, name);
   expect((await name.innerText()).trim(), 'nom affiché dans la fiche').toBe(ACCOUNT);
+  await expectClean(page, 'fiche du Compte de test');
+
+  await page.goto(accountUrl.replace('/record/', '/edit/'));
+  const field = page.locator('.dynamic-field-name-name input').first();
+  await ready(page, field);
+  expect(await field.inputValue(), 'nom dans le formulaire').toBe(ACCOUNT);
+
+  await page.goto('/#/accounts');
+  await ready(page, page.locator('table.list-view-table').getByText(ACCOUNT, { exact: true }).first());
+  await expectClean(page, 'liste avec le Compte de test');
 });
 
 test('Affaires : création', async ({ page }) => {

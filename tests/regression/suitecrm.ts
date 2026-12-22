@@ -16,6 +16,8 @@ export const LEAD = { first_name: 'Camille', last_name: 'Essai-Régression' };
 
 const RAW_LABEL = /\b(?:LBL|LNK|ERR|MSG|NTC)_[A-Z0-9_]{2,}\b/g;
 const PHP_ERROR = /(?:Fatal error|Parse error|Warning|Notice|Deprecated):.{0,300}? on line \d+/g;
+// HTML codes read by the user as they are, instead of the character: L&#039;Atelier.
+const ENCODED = /\S*&(?:#0?39|quot|amp|lt|gt|apos|[aeiou](?:acute|grave|circ));\S*/g;
 
 // Everything SuiteCRM 8 shows while it loads: the full page spinner (between
 // two screens), the grey skeletons (lists, records, fields, history) and the
@@ -100,7 +102,8 @@ export async function ready(page: Page, expected: Locator): Promise<void> {
 
 /**
  * Fails on what was seen since the screen was opened: JavaScript or server
- * error, PHP error or raw label in the text of the page and of its iframes.
+ * error, then PHP error, raw label or HTML code in the text of the page and
+ * of its iframes.
  */
 export async function expectClean(page: Page, screen: string): Promise<void> {
   const found = [...(problems.get(page) ?? [])];
@@ -108,6 +111,7 @@ export async function expectClean(page: Page, screen: string): Promise<void> {
     const text = await frame.locator('body').innerText({ timeout: 5_000 }).catch(() => '');
     for (const match of text.match(PHP_ERROR) ?? []) found.push(`erreur PHP : ${match}`);
     for (const match of text.match(RAW_LABEL) ?? []) found.push(`libellé non traduit : ${match}`);
+    for (const match of text.match(ENCODED) ?? []) found.push(`code HTML affiché : ${match}`);
   }
   const unique = [...new Set(found)];
   expect(unique, `${screen} :\n  ${unique.join('\n  ')}`).toEqual([]);
