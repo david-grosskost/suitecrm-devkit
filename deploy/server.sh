@@ -65,6 +65,23 @@
 #           and passwords are the production's. Run again at will. A staging
 #           only.
 #
+# The update of a demo to a newer version (demo-update.yml), its data kept. The
+# demos are not backed up: a copy is made next to the demo before, and put
+# back if anything fails (« rollback » alone puts the former code back, not
+# the data nor the extensions the new version has already updated).
+#
+# update-prepare: checks, then copies. Refused: anything but a demo for a
+#           client, a version not newer than the one running, an installed
+#           extension the new image does not carry. The copy goes in update/:
+#           the database, the whole application, the compose files.
+# update-finish: once the new version is deployed: the extensions installed
+#           again (the new code was copied over what they had patched), quick
+#           repair, and a check that none is missing.
+# update-cancel: after a failure, puts the copy back: the demo is what it was
+#           before update-prepare. If the version was never switched, only
+#           the compose files.
+# update-done: forgets the copy.
+#
 # The move of a production to another server (move.yml), with a short cut:
 #
 # move-prepare: on the new server, next to the .env.local of the old one
@@ -106,6 +123,10 @@
 # @usage bash server.sh capture
 # @usage bash server.sh restore
 # @usage bash server.sh refresh
+# @usage bash server.sh update-prepare 0.35.0
+# @usage bash server.sh update-finish
+# @usage bash server.sh update-cancel
+# @usage bash server.sh update-done
 # @usage MOVE_FROM=vps-ovh.example.com bash server.sh move-prepare
 # @usage bash server.sh move-out
 # @usage bash server.sh move-in
@@ -237,6 +258,32 @@ mailpit_auth () {
   mv mailpit.auth.tmp mailpit.auth
 }
 
+# Keeps the messages of an inbox created before devkit 0.47, whose Mailpit
+# held them inside its container: copied into data/mailpit before the
+# container is replaced. Once only. A failure is told, never blocking: the
+# inbox starts empty, the demo itself is untouched.
+keep_mailbox () {
+  local container="$APP_SLUG-mailpit" image files file
+  grep -q 'MP_DATABASE' "compose.$APP_ENV.yaml" || return 0
+  [ ! -e data/mailpit ] || return 0
+  [ "$(docker inspect -f '{{.State.Running}}' "$container" 2>/dev/null)" = true ] || return 0
+  image="$(docker inspect -f '{{.Config.Image}}' "$APP_SLUG-app" 2>/dev/null)" || return 0
+  files="$(docker exec "$container" sh -c 'cd /tmp && ls -d mailpit-*' 2>/dev/null || true)"
+  [ -n "$files" ] || return 0
+
+  # Paused, so that the database and its journal are copied together. In
+  # data/ as root: Docker created that directory.
+  docker pause "$container" >/dev/null || return 0
+  for file in $files; do
+    docker cp "$container:/tmp/$file" - \
+      | docker run --rm -i -v "$(pwd)/data/mailpit:/data" --entrypoint tar "$image" \
+        -C /data --transform 's/^mailpit-[0-9]*/mailpit/' -xf - \
+      || info "⚠ e-mails de la boîte non repris ($file)"
+  done
+  docker unpause "$container" >/dev/null
+  info "E-mails de la boîte gardés dans data/mailpit."
+}
+
 # Starts the version written in .env.local and waits until it is healthy.
 start () {
   info "Version $(env_value "$LOCAL_ENV_FILE" APP_VERSION)"
@@ -300,6 +347,7 @@ deploy () {
   set_env_value "$LOCAL_ENV_FILE" APP_VERSION "$APP_VERSION"
 
   mailpit_auth
+  keep_mailbox
   start
 
   # SuiteCRM itself, installed once in the app volume (does nothing afterwards).
@@ -583,8 +631,11 @@ capture () {
 # too (extensions/<Name>/, the SuiteCRM 8 part: the theme, the screens), which
 # the capture does not hold. Installed over what the database records, as an
 # update: their data stays, and the version is that of the production's image.
+#
+# RESTORE_FAILED: those that could not be, for the caller.
 restore_extensions () {
   local slugs slug
+  RESTORE_FAILED=()
   # « slug version installée… » in the list of packages.php, from the
   # restored database.
   slugs="$(docker exec -u www-data "$APP_SLUG-app" php "$IMAGE_SCRIPTS/packages.php" list \
@@ -595,7 +646,10 @@ restore_extensions () {
   fi
   for slug in $slugs; do
     docker exec -u www-data "$APP_SLUG-app" php "$IMAGE_SCRIPTS/packages.php" one-install "$slug" \
-      || info "⚠ extension $slug : non réinstallée (absente de l'image de la prod ?), à reprendre dans Administration › Chargeur de module"
+      || {
+        RESTORE_FAILED+=("$slug")
+        info "⚠ extension $slug : non réinstallée (absente de l'image ?), à reprendre dans Administration › Chargeur de module"
+      }
   done
 }
 
@@ -686,6 +740,160 @@ refresh () {
   compose start cron
   rm -rf capture
   info "Staging à jour : https://$APP_HOST (comptes et mots de passe de la prod, e-mails dans Mailpit)"
+}
+
+# Runs a query on the instance's database, as its user: one line per row.
+# Credentials read inside the container: nothing is printed.
+#
+# @param string $1 Query
+query () {
+  printf '%s\n' "$1" \
+    | docker exec -i "$APP_SLUG-db" sh -c 'MYSQL_PWD="$MARIADB_PASSWORD" mariadb -N -u"$MARIADB_USER" "$MARIADB_DATABASE"'
+}
+
+# Loads a demo for a client, for the update commands. demo-core is the
+# project's own, deployed by its releases (PROJECT_DEMO: another name).
+#
+# @param string $1 Command name, for error messages
+load_client_demo () {
+  [ -f "$LOCAL_ENV_FILE" ] || die "$1 : $LOCAL_ENV_FILE absent : instance jamais déployée"
+  read_env_file .env
+  read_env_file "$LOCAL_ENV_FILE"
+  require_demo "$1"
+  if [ "$APP_SLUG" = demo-core ] || [ "$APP_SLUG" = "${PROJECT_DEMO:-}" ]; then
+    die "$1 : $APP_SLUG est la démo du projet lui-même : refusé"
+  fi
+}
+
+update_prepare () {
+  local version="${1:-}" catalogue installed slug missing=() needed free
+  load_client_demo update-prepare
+  [ "$(docker inspect -f '{{.State.Running}}' "$APP_SLUG-app" 2>/dev/null)" = true ] \
+    || die "update-prepare : conteneur $APP_SLUG-app arrêté ou absent"
+  [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || die "update-prepare : version invalide « $version »"
+  [[ ${APP_VERSION:-} =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] \
+    || die "update-prepare : version en place illisible (« ${APP_VERSION:-vide} »)"
+
+  # Only forward. The same version again: to finish an update stopped halfway
+  # (UPDATE_TO, never forgotten by update-done).
+  if [ "$version" = "$APP_VERSION" ]; then
+    [ "$(env_value "$LOCAL_ENV_FILE" UPDATE_TO)" = "$version" ] \
+      || die "$APP_SLUG est déjà en $APP_VERSION : rien à mettre à jour"
+  elif [ "$(printf '%s\n' "$version" "$APP_VERSION" | sort -V | tail -n 1)" != "$version" ]; then
+    die "$APP_SLUG est en $APP_VERSION, plus récente que $version : une démo ne revient pas à une version plus ancienne"
+  fi
+
+  # Every extension installed, by its image or by hand, must be in the new
+  # catalogue.
+  docker pull --quiet "$APP_IMAGE:$version" >/dev/null \
+    || die "update-prepare : image $APP_IMAGE:$version introuvable"
+  catalogue="$(docker run --rm --entrypoint php "$APP_IMAGE:$version" -r '
+    $index = json_decode((string) @file_get_contents("/usr/local/share/suitecrm/extensions/index.json"), true);
+    is_array($index) || exit(1);
+    foreach ($index as $entry) { echo $entry["slug"], "\n"; }')" \
+    || die "update-prepare : catalogue de l'image $version illisible"
+  installed="$(query "SELECT DISTINCT id_name FROM upgrade_history WHERE id_name <> '' ORDER BY id_name")" \
+    || die "update-prepare : extensions installées illisibles"
+  while IFS= read -r slug; do
+    [ -n "$slug" ] || continue
+    grep -qxF -- "$slug" <<< "$catalogue" || missing+=("$slug")
+  done <<< "$installed"
+  if [ "${#missing[@]}" -gt 0 ]; then
+    die "extensions installées dans $APP_SLUG mais absentes de la version $version : ${missing[*]}. Mise à jour refusée"
+  fi
+
+  # Room for the copy, and 1 GB left to the other instances of the server.
+  needed="$(( $(docker exec "$APP_SLUG-app" du -sk /var/www/html | cut -f1) + $(docker exec "$APP_SLUG-db" du -sk /var/lib/mysql | cut -f1) + 1048576 ))"
+  free="$(df -Pk . | awk 'NR == 2 {print $4}')"
+  [ "$free" -gt "$needed" ] \
+    || die "update-prepare : pas assez de place sur le serveur ($((free / 1024)) Mo libres, $((needed / 1024)) Mo nécessaires)"
+
+  info "Copie de $APP_SLUG ($APP_VERSION) avant sa mise à jour"
+  rm -rf update
+  ( umask 077 && mkdir update )
+  cp -p compose.yaml "compose.$APP_ENV.yaml" .env .env.local.example update/
+  printf '%s\n' "$installed" > update/extensions
+  docker exec "$APP_SLUG-db" sh -c 'MYSQL_PWD="$MARIADB_PASSWORD" mariadb-dump --single-transaction --quick --routines --triggers --no-tablespaces -u"$MARIADB_USER" "$MARIADB_DATABASE"' \
+    | gzip > update/db.sql.gz
+  # 1: a file changed meanwhile (a log, a cache: the demo is running).
+  docker run --rm -v "$(pwd)/data/app:/app:ro" --entrypoint tar "$APP_IMAGE:$APP_VERSION" \
+    -C /app --numeric-owner -cf - . > update/app.tar || [ "$?" = 1 ]
+  if ! gzip -t update/db.sql.gz || ! tar -tf update/app.tar > /dev/null; then
+    die "update-prepare : copie illisible"
+  fi
+
+  # Tells update-cancel whether the new version has started since.
+  if [ "$(env_value "$LOCAL_ENV_FILE" APP_PREVIOUS_VERSION)" = "$version" ]; then
+    unset_env_value "$LOCAL_ENV_FILE" APP_PREVIOUS_VERSION
+  fi
+  set_env_value "$LOCAL_ENV_FILE" UPDATE_FROM "$APP_VERSION"
+  set_env_value "$LOCAL_ENV_FILE" UPDATE_TO "$version"
+  info "Base : $(du -h update/db.sql.gz | cut -f1), application : $(du -h update/app.tar | cut -f1)."
+  info "Prête à passer de $APP_VERSION à $version."
+}
+
+update_finish () {
+  local slug listed failed=()
+  load_client_demo update-finish
+  [ -f update/extensions ] && [ "$(env_value "$LOCAL_ENV_FILE" UPDATE_TO)" = "$APP_VERSION" ] \
+    || die "update-finish : aucune mise à jour en cours vers ${APP_VERSION:-?}"
+
+  compose stop cron
+  rebuild_after_import
+  [ "${#RESTORE_FAILED[@]}" = 0 ] || die "extensions non réinstallées : ${RESTORE_FAILED[*]}"
+  listed="$(query "SELECT DISTINCT id_name FROM upgrade_history WHERE id_name <> ''")"
+  while IFS= read -r slug; do
+    [ -n "$slug" ] || continue
+    grep -qxF -- "$slug" <<< "$listed" || failed+=("$slug")
+  done < update/extensions
+  [ "${#failed[@]}" = 0 ] || die "extensions perdues par la mise à jour : ${failed[*]}"
+  compose start cron
+  info "$APP_SLUG en $APP_VERSION, avec ses extensions : $(tr '\n' ' ' < update/extensions)"
+}
+
+update_cancel () {
+  local from to file
+  load_client_demo update-cancel
+  from="$(env_value "$LOCAL_ENV_FILE" UPDATE_FROM)"
+  to="$(env_value "$LOCAL_ENV_FILE" UPDATE_TO)"
+  if [ -z "$to" ] || [ ! -f update/app.tar ]; then
+    info "Aucune mise à jour à annuler : $APP_SLUG reste en $APP_VERSION."
+    return 0
+  fi
+  for file in compose.yaml "compose.$APP_ENV.yaml" .env .env.local.example; do
+    cp -p "update/$file" "$file"
+  done
+
+  if [ "$from" != "$to" ] && [ "$APP_VERSION" = "$from" ] \
+    && [ "$(env_value "$LOCAL_ENV_FILE" APP_PREVIOUS_VERSION)" != "$to" ]; then
+    info "La version $to n'a pas démarré : $APP_SLUG n'a pas changé."
+    update_done
+    return 0
+  fi
+
+  info "Retour de $APP_SLUG à la version $from, telle qu'avant la mise à jour"
+  set_env_value "$LOCAL_ENV_FILE" APP_VERSION "$from"
+  set_env_value "$LOCAL_ENV_FILE" APP_PREVIOUS_VERSION "$to"
+  export APP_VERSION="$from"
+  # The app may not even start: nothing here goes through it.
+  compose stop app cron
+  compose up -d --wait --wait-timeout 300 db
+  docker exec "$APP_SLUG-db" sh -c 'MYSQL_PWD="$MARIADB_ROOT_PASSWORD" mariadb -uroot -e "DROP DATABASE \`$MARIADB_DATABASE\`; CREATE DATABASE \`$MARIADB_DATABASE\` CHARACTER SET utf8mb4 COLLATE utf8mb4_general_ci;"'
+  gunzip -c update/db.sql.gz \
+    | docker exec -i "$APP_SLUG-db" sh -c 'MYSQL_PWD="$MARIADB_PASSWORD" mariadb -u"$MARIADB_USER" "$MARIADB_DATABASE"'
+  docker run --rm -i -v "$(pwd)/data/app:/app" --entrypoint sh "$APP_IMAGE:$from" \
+    -c 'find /app -mindepth 1 -delete && tar -C /app --numeric-owner -xpf -' < update/app.tar
+  # The image is already here: no pull, which could fail and keep it down.
+  compose up -d --wait --wait-timeout 300 --remove-orphans
+  update_done
+  info "$APP_SLUG est de nouveau en $from : https://$APP_HOST"
+}
+
+update_done () {
+  load_client_demo update-done
+  rm -rf update
+  unset_env_value "$LOCAL_ENV_FILE" UPDATE_FROM
+  unset_env_value "$LOCAL_ENV_FILE" UPDATE_TO
 }
 
 # Loads .env and .env.local of a production, for the move commands.
@@ -841,6 +1049,10 @@ case "${1:-}" in
   capture) capture ;;
   restore) restore ;;
   refresh) refresh ;;
+  update-prepare) update_prepare "${2:-}" ;;
+  update-finish) update_finish ;;
+  update-cancel) update_cancel ;;
+  update-done) update_done ;;
   move-prepare) move_prepare ;;
   move-out) move_out ;;
   move-in) move_in ;;
@@ -849,5 +1061,5 @@ case "${1:-}" in
   move-discard) move_discard "${2:-}" ;;
   retire) retire "${2:-}" ;;
   close) close "${2:-}" ;;
-  *) die "usage : server.sh deploy|rollback [version]|seed [seeder …]|extensions <slug …>|user|prospect|logo <fichier>|remove <démo>|capture|restore|refresh|move-prepare|move-out|move-in|move-cancel|move-done|move-discard <instance>|retire <instance>|close <instance>" ;;
+  *) die "usage : server.sh deploy|rollback [version]|seed [seeder …]|extensions <slug …>|user|prospect|logo <fichier>|remove <démo>|capture|restore|refresh|update-prepare <version>|update-finish|update-cancel|update-done|move-prepare|move-out|move-in|move-cancel|move-done|move-discard <instance>|retire <instance>|close <instance>" ;;
 esac
