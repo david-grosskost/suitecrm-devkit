@@ -58,8 +58,9 @@ Chaque projet nomme la version du devkit **deux fois, toujours ensemble** :
   n'accepte pas la 0.30) ;
 - `.github/workflows/*.yml` : `…/workflows/checks.yml@v0.30.0`.
 
-Dependabot (groupe `devkit`, chaque semaine) ouvre dans chaque projet une pull request qui
-monte les deux d'un coup. Pour l'avoir tout de suite :
+Dans les extensions, Dependabot (groupes `devkit`, chaque semaine) ouvre deux pull requests,
+une pour `composer.json` et une pour les workflows : fusionner les deux. Pour monter les deux
+d'un coup, tout de suite :
 
 ```bash
 # dans le projet, sur une branche

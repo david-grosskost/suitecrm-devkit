@@ -110,8 +110,9 @@ Pour une nouvelle : un développeur (ou la personne, sur GitHub) crée le dépô
   que dans la branche de travail, pour éviter un conflit au merge. Le check
   `extension@validate` de cette PR échoue (le slug de `extension.json` est encore `exemple`) :
   c'est attendu, l'administrateur la fusionne en contournant la règle.
-- Dependabot ouvre aussitôt une PR qui passe le devkit à sa dernière version (composer.json
-  et workflows ensemble) : la fusionner d'abord.
+- Dependabot ouvre aussitôt des PR qui passent le devkit à sa dernière version : une pour
+  `composer.json`, une pour les workflows (une seule des deux si l'autre est déjà à jour).
+  Les fusionner toutes d'abord : les deux doivent nommer la même version.
 - **Remplacer l'exemple**, dans une branche `feature/<ticket>/<description>` :
   - `extension.json` : `slug`, `name` (français), `description` (le besoin en mots métier,
     20 caractères au moins), `types`, `suitecrm` ;
