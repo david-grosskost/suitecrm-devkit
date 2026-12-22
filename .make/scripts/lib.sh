@@ -267,7 +267,8 @@ tool () {
 }
 
 # Runs a Playwright suite of the devkit (tests/<suite>/) against the instance,
-# in the Playwright image: nothing is written to the project folder. When the
+# in the Playwright image: nothing is written to the project folder, but the
+# report when a folder is given for it. When the
 # reverse proxy runs on this machine, the browser goes straight to Traefik on
 # the shared network: Chromium resolves every *.localhost name to itself and
 # ignores /etc/hosts, so the address is forced with --host-resolver-rules
@@ -276,6 +277,7 @@ tool () {
 # there only. Credentials are passed by name (-e KEY): never printed.
 #
 # @param string $1 Suite: folder of tests/ (smoke, regression)
+# @param string $2 Folder of the project for the report (optional), e.g. .tools/regression
 playwright_run () {
   local ip tests args=(-e "BASE_URL=https://$APP_HOST" -e ADMIN_USER -e ADMIN_PASSWORD)
   # Absolute path, as Docker Desktop understands it: works from vendor/ as
@@ -293,6 +295,9 @@ playwright_run () {
   if [ "$APP_ENV" = local ]; then
     args+=(-e IGNORE_HTTPS_ERRORS=1)
   fi
+  if [ -n "${2:-}" ]; then
+    args+=(-e REPORT_DIR=/report -v "$(host_pwd)/$2:/report")
+  fi
 
   run docker run --rm --ipc=host "${args[@]}" \
     -v "$tests:/tests:ro" \
@@ -300,5 +305,9 @@ playwright_run () {
     "$PLAYWRIGHT_IMAGE" bash -c "
       cp -r /tests /tmp/$1 && cd /tmp/$1 \
       && npm install --silent --no-save --no-audit --no-fund @playwright/test@$PLAYWRIGHT_VERSION \
-      && npx playwright test"
+      || exit 1
+      npx playwright test; code=\$?
+      # The container runs as root: the report must stay readable, and deletable.
+      [ ! -d /report ] || chmod -R a+rwX /report
+      exit \$code"
 }

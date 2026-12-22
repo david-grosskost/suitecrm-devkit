@@ -81,12 +81,18 @@ déploiement : un échec remet la version précédente.
 make test@regression
 ```
 
-Pour une instance **locale** seulement. Lance d'abord `app@repair`, puis parcourt en
-administrateur :
+Pour une instance **locale** seulement. Lance d'abord `app@repair`, puis parcourt 15 écrans
+en administrateur, en 1 à 2 minutes :
 
-- la liste, une fiche et le formulaire de création des Comptes, des Contacts et des Affaires ;
-- l'Administration ;
-- le Chargeur de module.
+- l'accueil ;
+- la liste et une fiche des Comptes, des Contacts, des Affaires et des Prospects ;
+- la création d'un Compte, **enregistré pour de vrai**, et le formulaire de création d'une
+  Affaire ;
+- l'agenda, une recherche globale, l'Administration et le Chargeur de module.
+
+Le Compte créé s'appelle « L'Atelier de test » : un test de plus rouvre sa fiche, son
+formulaire et la liste, et vérifie que l'apostrophe s'affiche telle quelle. Le Prospect de
+test en a une aussi : la recherche globale, un écran historique, doit bien l'afficher.
 
 Chaque écran doit afficher son contenu (un tableau, le nom de la fiche, le bouton
 « Sauvegarder »…) et échoue sur :
@@ -94,30 +100,62 @@ Chaque écran doit afficher son contenu (un tableau, le nom de la fiche, le bout
 - une erreur JavaScript non interceptée ;
 - une réponse HTTP 5xx ;
 - une erreur PHP affichée dans la page (`Fatal error`, `Warning: … on line …`) ;
-- une clé de libellé brute (`LBL_…`, `LNK_…`), signe d'une traduction cassée.
+- une clé de libellé brute (`LBL_…`, `LNK_…`), signe d'une traduction cassée ;
+- un code HTML affiché tel quel (`L&#039;Atelier`).
 
 Les écrans historiques, affichés dans une iframe, sont vérifiés aussi. Les simples erreurs
 de console sont notées sans faire échouer le test : SuiteCRM en produit lui-même.
 
-Sans enregistrement dans un module, le test de sa fiche est ignoré : charger les données
-de démo (`make db@seed` dans suitecrm-core).
+Le Compte et le Prospect créés sont supprimés à la fin (dans la corbeille de SuiteCRM, comme
+toute suppression). Sans enregistrement dans un module, le test de sa fiche est ignoré :
+charger les données de démo (`make db@seed`).
+
+Le rapport est dans `.tools/regression/` : `resume.md`, un tableau (écran, résultat, temps,
+problème), et pour chaque écran en échec, dans `essais/`, sa capture et sa trace Playwright
+(à glisser sur <https://trace.playwright.dev>, qui la lit dans le navigateur sans l'envoyer).
 
 Dans la CI, le workflow `regression.yml` installe une instance neuve avec **toutes** les
 extensions de l'image avant de lancer ce test : c'est lui qui attrape une extension qui en
-casse une autre.
+casse une autre. L'[essai d'installation](extensions.md#lessai-dinstallation) vérifie, lui,
+une extension seule.
 
 ### Fonctionnement
 
 Les deux suites (`tests/smoke/`, `tests/regression/`) sont lancées par la fonction
 `playwright_run` de `.make/scripts/lib.sh`, dans l'image officielle de Playwright
-(navigateurs inclus) : rien n'est installé sur le poste ni écrit dans le projet. Quand le
+(navigateurs inclus) : rien n'est installé sur le poste, ni écrit dans le projet hors du
+rapport. Quand le
 reverse-proxy tourne sur la machine, le navigateur passe directement par Traefik sur le
 réseau `proxy` ; en local, le certificat mkcert n'étant pas reconnu dans le conteneur, les
 erreurs HTTPS y sont ignorées.
 
-Ajouter un écran : un `test(...)` de plus dans `tests/regression/regression.spec.ts`, avec
-un contrôle de ce qu'il doit afficher (sans quoi une page blanche passerait), puis
-`expectClean(page, '<nom de l'écran>')`.
+Le code du test de régression :
+
+| Fichier (`tests/regression/`) | Rôle |
+|---|---|
+| `regression.spec.ts` | les écrans |
+| `suitecrm.ts` | ce qu'ils partagent : quand un écran est prêt, ce qui le fait échouer |
+| `session.setup.ts` | ouvre la session, une fois pour tous les écrans, et crée le Prospect |
+| `cleanup.teardown.ts` | supprime les fiches créées |
+| `report.ts` | le tableau en français |
+
+**Quand un écran est-il prêt ?** La fonction `ready` attend l'élément attendu, la fin du
+chargement de l'iframe, puis une demi-seconde sans aucun indicateur de chargement de SuiteCRM
+(cubes animés, blocs gris, petites roues). Ne jamais attendre `networkidle` (le silence du
+réseau) : une seule extension qui interroge le serveur en continu suffit pour qu'il n'arrive
+jamais, et chaque écran attend alors son délai maximal.
+
+**Service worker bloqué.** Celui de l'extension pwa ne tourne pas pendant le test : avec lui et
+la trace, Chromium plante de temps en temps, sans rapport avec SuiteCRM. Une panne de ce
+service worker n'est donc pas vue ici.
+
+Ajouter un écran : un `test(...)` de plus dans `regression.spec.ts`, avec `openScreen` (adresse,
+élément attendu, nom de l'écran). Rester à 15 écrans au plus : ce test tourne à chaque pull
+request.
+
+Un défaut connu, pas encore corrigé : appeler `test.fail(true, '<le défaut>')` juste avant la
+vérification concernée. Le test devient rouge le jour où le défaut est corrigé, pour penser à
+retirer la marque.
 
 ## Sécurité
 

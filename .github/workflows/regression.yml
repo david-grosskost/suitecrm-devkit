@@ -32,7 +32,7 @@ env:
 jobs:
   regression:
     runs-on: ubuntu-latest
-    timeout-minutes: 40
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -48,6 +48,22 @@ jobs:
           jq '. + {"registry-mirrors": ["https://mirror.gcr.io"]}' <<< "$current" | sudo tee "$config" >/dev/null
           sudo systemctl restart docker
           docker info --format 'Miroirs : {{.RegistryConfig.Mirrors}}'
+
+      # Traefik needs ports 80 and 443. Seen once, on a machine just started:
+      # one of them was taken, by an unknown program, and free on the next try.
+      # GitHub's image carries Apache and nginx: stopped if they run. Anything
+      # else gets 30 seconds to leave, then is named.
+      - name: Free ports 80 and 443
+        run: |
+          sudo systemctl stop apache2 nginx 2>/dev/null || true
+          for _ in $(seq 1 15); do
+            busy="$(sudo ss -ltnp | grep -E ':(80|443)[[:space:]]' || true)"
+            [ -n "$busy" ] || exit 0
+            echo "$busy"
+            sleep 2
+          done
+          echo "::error title=Port 80 ou 443 déjà pris::$(tr -s ' ' <<< "$busy" | head -1). Relancer le job."
+          exit 1
 
       # The same reverse proxy as on a developer machine: the project's
       # containers join its network and Traefik serves *.dev.localhost.
@@ -97,6 +113,26 @@ jobs:
 
       - name: Regression test
         run: make test@regression
+
+      # One line per screen: result, time, problem.
+      - name: Summary
+        if: ${{ !cancelled() }}
+        run: |
+          if [ -f .tools/regression/resume.md ]; then
+            cat .tools/regression/resume.md >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      # Screenshot and trace of each failed screen. No password in them: the
+      # sign-in is not traced, and the instance dies with this machine.
+      - name: Screenshots and traces
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: regression
+          path: .tools/regression/
+          include-hidden-files: true
+          if-no-files-found: ignore
+          retention-days: 7
 
       # make app@logs follows the logs: the last lines are enough here.
       - name: Logs of SuiteCRM
