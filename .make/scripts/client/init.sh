@@ -6,7 +6,8 @@
 # - README.md: its title and its first lines, the rest (the description of a
 #   client repository) kept;
 # - the version history of the template left behind: CHANGELOG.md emptied and
-#   .release-please-manifest.json reset, so that the client starts at 0.1.0.
+#   .release-please-manifest.json reset, so that the client starts at 1.0.0
+#   (initial-version of its release-please-config.json).
 # The slug is the one of the demo, from the same name (deploy.yml).
 #
 # @usage make client@init CLIENT="LudoGeek" [ABOUT="boutique de jeux de société"]
@@ -44,5 +45,5 @@ mv README.md.new README.md
 printf '# Changelog\n' > CHANGELOG.md
 printf '{}\n' > .release-please-manifest.json
 
-info "Dépôt de $CLIENT prêt : APP_SLUG=$slug, image $repo, première version 0.1.0."
+info "Dépôt de $CLIENT prêt : APP_SLUG=$slug, image $repo, première version 1.0.0."
 info "Ensuite : extensions du client dans composer.json, make composer@update, puis une pull request."

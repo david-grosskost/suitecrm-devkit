@@ -4,7 +4,20 @@ Les versions du devkit sont des tags posés à la main (voir
 [Développement](docs/developpement.md#version-et-propagation)). Ce fichier commence à la
 v0.40.0 : les versions précédentes sont décrites par les pull requests de GitHub.
 
-## v0.44.0 (à venir)
+## v0.44.1
+
+**Qui est concerné** : personne n'est obligé de suivre. Des corrections de confort, sans
+changement de comportement pour une instance.
+
+- `deploy.yml` déclare le secret facultatif `SMTP_PASSWORD` : `actionlint` ne signale plus
+  rien. Les projets qui appellent avec `secrets: inherit` n'ont rien à changer.
+- `client@init` annonce la bonne première version d'un client, 1.0.0 (message, commentaire
+  et documentation disaient 0.1.0).
+- `db@dump` ne laisse plus de fichier `.tmp` quand il échoue ou qu'on l'interrompt.
+- `front@build` reconnaît un volume `suitecrm-front-<version>` abîmé et donne la commande
+  pour le recréer.
+
+## v0.44.0
 
 **Qui est concerné** : **le modèle client et chaque client** (devkit `^0.44`, `@v0.44.0`),
 pour leur nouveau workflow « Retirer le client ». Le core n'a rien à faire. Sur chaque

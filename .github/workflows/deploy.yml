@@ -79,6 +79,9 @@ on:
         required: false
       OVH_CONSUMER_KEY:
         required: false
+      # Password of the client's mail server (production, with SMTP_USER).
+      SMTP_PASSWORD:
+        required: false
     outputs:
       app_slug:
         description: Instance deployed
