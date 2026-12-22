@@ -145,6 +145,10 @@ chargement de l'iframe, puis une demi-seconde sans aucun indicateur de chargemen
 réseau) : une seule extension qui interroge le serveur en continu suffit pour qu'il n'arrive
 jamais, et chaque écran attend alors son délai maximal.
 
+**Service worker bloqué.** Celui de l'extension pwa ne tourne pas pendant le test : avec lui et
+la trace, Chromium plante de temps en temps, sans rapport avec SuiteCRM. Une panne de ce
+service worker n'est donc pas vue ici.
+
 Ajouter un écran : un `test(...)` de plus dans `regression.spec.ts`, avec `openScreen` (adresse,
 élément attendu, nom de l'écran). Rester à 15 écrans au plus : ce test tourne à chaque pull
 request.

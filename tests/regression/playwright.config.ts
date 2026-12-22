@@ -44,6 +44,10 @@ export default defineConfig({
       use: {
         browserName: 'chromium',
         storageState: SESSION,
+        // The one of the extension pwa. With it and the trace, Chromium itself
+        // crashes (SIGTRAP) about once in 65 screens: 14 crashes in some 925
+        // screens, none in 622 without it, none in 660 without the trace.
+        serviceWorkers: 'block',
         trace: 'retain-on-failure',
         screenshot: 'only-on-failure',
       },
