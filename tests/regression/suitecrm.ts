@@ -39,11 +39,18 @@ const READY_TIMEOUT = 25_000;
 // Problems seen since watch(), by page.
 const problems = new WeakMap<Page, string[]>();
 
+// Where a JavaScript error comes from: the script of its first line, which
+// names the extension (extensions/<slug>/…), or SuiteCRM's own.
+function origin(error: Error): string {
+  const script = /https?:\/\/[^/\s]+(\/[^\s?)]*)[^\s)]*?:(\d+):(\d+)/.exec(error.stack ?? '');
+  return script ? ` (${script[1]}:${script[2]}:${script[3]})` : '';
+}
+
 /** Notes the JavaScript and server errors of a page, from now on. */
 export function watch(page: Page): void {
   const found: string[] = [];
   problems.set(page, found);
-  page.on('pageerror', (error) => found.push(`erreur JavaScript : ${error.message}`));
+  page.on('pageerror', (error) => found.push(`erreur JavaScript : ${error.message}${origin(error)}`));
   page.on('response', (response) => {
     if (response.status() >= 500) {
       found.push(`HTTP ${response.status()} : ${new URL(response.url()).pathname}`);
