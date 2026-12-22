@@ -91,7 +91,6 @@ $browser = new Browser((string) getenv('APP_HOST'));
 $browser->open('Page de connexion', '/');
 $browser->open('Configuration de l’interface', '/api/app-metadata/app');
 $browser->open('Libellés français', '/api/app-strings/fr_FR');
-$browser->open('Listes déroulantes françaises', '/api/app-list-strings/fr_FR');
 
 $browser->open('Connexion de l’administrateur', '/login', ['username' => $user, 'password' => (string) getenv('ADMIN_PASSWORD')]);
 $session = json_decode($browser->open('Session ouverte', '/session-status'), true);
@@ -100,6 +99,7 @@ if (!is_array($session) || ($session['active'] ?? false) !== true) {
     $browser->problems[] = 'administrateur non connecté';
 }
 
+$browser->open('Listes déroulantes françaises', '/api/app-list-strings/fr_FR');
 $browser->open('Comptes, écran SuiteCRM 8', '/api/module-metadata/accounts');
 $browser->open('Comptes, liste (historique)', '/legacy/index.php?module=Accounts&action=index');
 $browser->open('Administration', '/legacy/index.php?module=Administration&action=index');
