@@ -1,0 +1,28 @@
+# Overlay of the installation check of an extension (make
+# extension@install-check): the image published by suitecrm-core with its
+# database, nothing else (no schedulers, Mailpit nor phpMyAdmin), away from
+# the reverse proxy and from the other instances of the machine.
+# CHECK_*: set by .make/scripts/extension/install-check.sh.
+
+services:
+  app:
+    build: !reset null
+    image: ${CHECK_IMAGE:?}
+    restart: "no"
+    volumes:
+      # The catalogue of the image, with the package under test in it.
+      - ${CHECK_WORK:?}/catalogue:/usr/local/share/suitecrm/extensions:ro
+      # The image writes PHP errors nowhere: here, to the container's logs.
+      - ${CHECK_SCRIPTS:?}/install-check.ini:/usr/local/etc/php/conf.d/zz-install-check.ini:ro
+      - ${CHECK_SCRIPTS:?}/install-check-pages.php:/install-check-pages.php:ro
+    labels: !reset []
+
+  db:
+    # Through mirror.gcr.io in the CI (DOCKER_HUB_MIRROR).
+    image: ${CHECK_DB_IMAGE:?}
+    restart: "no"
+
+networks:
+  # A network of its own, removed with it.
+  proxy: !override
+    name: ${APP_SLUG}-proxy

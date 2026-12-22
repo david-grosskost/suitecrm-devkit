@@ -7,6 +7,15 @@ name: Checks
 
 on:
   workflow_call:
+    inputs:
+      install_check:
+        description: "Extensions: install the package in the image of suitecrm-core and open pages (job install)"
+        type: boolean
+        default: true
+      install_check_paths:
+        description: "More pages to open in that check, one path per line (/legacy/index.php?module=…)"
+        type: string
+        default: ''
 
 # One run at a time per branch: a new push cancels the run still going on the
 # same branch, instead of queueing behind it. In a called workflow, github.*
@@ -168,3 +177,46 @@ jobs:
 
       - name: Known vulnerabilities of the dependencies (composer audit)
         run: make security@deps
+
+  # Extensions: what the checks above cannot see, an extension that breaks
+  # SuiteCRM once installed (french-locale 0.1.2: HTTP 500, every check green).
+  # Installs its package in the latest published image of suitecrm-core, as an
+  # instance does, then opens a few pages: make extension@install-check. A job
+  # of its own, in parallel. The projects without extension.json pass at once.
+  install:
+    if: inputs.install_check
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      # Not in the devkit's own CI, nor in a project with its own image.
+      # PHP and Composer of GitHub's machine: see the job quality.
+      - name: Set up PHP and Composer
+        if: hashFiles('extension.json') != ''
+        uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # 2.40.0
+        with:
+          php-version: '8.4'
+          tools: composer
+          coverage: none
+
+      # And the extensions this one requires, in their latest accepted release.
+      - name: Install the devkit
+        if: hashFiles('extension.json') != ''
+        env:
+          COMPOSER_ROOT_VERSION: dev-main
+        run: composer install --no-interaction --no-progress
+
+      # Dependabot moves the workflows and composer.json in two pull requests,
+      # merged in any order: with the workflows first, the devkit installed
+      # does not have the command yet. Said, not failed.
+      - name: Install the extension in SuiteCRM (make extension@install-check)
+        if: hashFiles('extension.json') != ''
+        env:
+          INSTALL_CHECK_PATHS: ${{ inputs.install_check_paths }}
+        run: |
+          if [ ! -f vendor/david-grosskost/suitecrm-devkit/.make/scripts/extension/install-check.sh ]; then
+            echo "::warning title=Essai d'installation non fait::le devkit de composer.json est antérieur à la 0.45 : le passer en ^0.45"
+            exit 0
+          fi
+          make extension@install-check
