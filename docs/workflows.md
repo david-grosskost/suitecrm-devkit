@@ -21,6 +21,7 @@ en tête du fichier du workflow.
 | `seed.yml` | à la demande | charge les données de démo dans une démo déployée ; refusé en production |
 | `demo-configure.yml` | à la demande, après `deploy.yml` | prépare une démo pour un client : extensions, administrateurs (commercial et prospect), logo |
 | `demo-extensions.yml` | à la demande, depuis le Suite Manager | ajoute des extensions du catalogue de l'image à une démo existante, et rien d'autre (ni administrateurs, ni mot de passe, ni logo) |
+| `demo-update.yml` | à la demande, depuis le Suite Manager | met une démo à jour vers une version plus récente, sans rien perdre de ce qui y a été saisi ; la remet telle qu'avant en cas d'échec |
 | `demo-delete.yml` | à la demande | supprime une démo pour un client, ou le staging d'un client, données comprises, après confirmation par son nom |
 | `staging-refresh.yml` | à la demande, après `deploy.yml` en staging | recopie la prod d'un client dans son staging (approbation de la prod), la prod n'est que lue |
 | `support-copy-demo.yml` | `make app@install DATA=demo DEMO=…` (dans le core) | copie d'une démo, chiffrée pour un seul ordinateur, gardée un jour (environnement `demo`, sans approbation) |
@@ -215,13 +216,13 @@ Une démo pour un client est une instance de plus de l'environnement `demo`, à 
 démo du projet lui-même (`demo-core` pour suitecrm-core). Son nom vient du nom du client :
 « Cyclo Simon » donne `demo-cyclo-simon`, à l'adresse `demo-cyclo-simon.<domaine>`, sur le
 domaine de l'`APP_HOST` de l'environnement `demo`. Le même nom, passé en entrée `demo`, fait
-retrouver la même démo à `deploy.yml`, `seed.yml`, `demo-configure.yml` et
-`demo-delete.yml` ; une seule opération à la fois par démo.
+retrouver la même démo à `deploy.yml`, `seed.yml`, `demo-configure.yml`,
+`demo-extensions.yml`, `demo-update.yml` et `demo-delete.yml` ; une seule opération à la fois par démo.
 
 Le serveur est celui de l'environnement (`DEPLOY_HOST`), sauf si le suite-manager en choisit
 un autre : les entrées `server_host` (son adresse) et `server_host_key` (sa clé publique SSH,
 une ligne de `known_hosts` sans l'adresse) remplacent alors `DEPLOY_HOST` et
-`DEPLOY_KNOWN_HOSTS`. Les mêmes, passées aux quatre workflows, font retrouver la démo sur son
+`DEPLOY_KNOWN_HOSTS`. Les mêmes, passées à ces workflows, font retrouver la démo sur son
 serveur. L'adresse de la démo pointe vers ce serveur par l'API OVH (secrets `OVH_*`, voir
 `deploy/dns.sh`).
 
@@ -257,7 +258,8 @@ arrive (entrée `mailpit_password_hash` de `deploy.yml`) ; le suite-manager le g
 pour le redonner au commercial et au prospect. Sans empreinte, le mot de passe est
 `MAILPIT_PASSWORD` du `.env.local` (généré au premier déploiement). Sur le serveur, Mailpit
 ne lit que des empreintes, dans `mailpit.auth` (écrit par `server.sh`, gardé d'un
-déploiement à l'autre).
+déploiement à l'autre). Les e-mails sont dans `data/mailpit` : ils restent quand le conteneur
+est remplacé.
 
 Le logo est une adresse https (PNG, JPEG ou GIF, 2 Mo au plus) : le workflow le télécharge
 et le vérifie avant de toucher au serveur, SuiteCRM le vérifie de nouveau et le pose.
@@ -269,13 +271,42 @@ déploiement : il ne peut toucher ni aux administrateurs (un `demo-configure.yml
 empreinte donnerait un nouveau mot de passe au prospect), ni au logo, ni aux données. Une
 extension déjà installée est passée.
 
+### Mettre une démo à jour
+
+Une démo garde la version avec laquelle elle a été créée. `demo-update.yml` (« Mettre à
+jour » du Suite Manager) la passe à une version plus récente, la dernière publiée sans
+l'entrée `version`. Tout ce qui y a été saisi reste : données, comptes et mots de passe, logo,
+extensions installées, y compris celles ajoutées après la création, boîte des e-mails.
+Relancer « Créer une démo » ne le ferait pas : il réécrit le prospect et le logo.
+
+1. **Contrôles.** Refusés, sans rien toucher : la démo du projet lui-même (`demo-core`), une
+   version qui n'est pas plus récente, une extension installée qui manque à la nouvelle image
+   (le message la nomme). Un staging ou une prod sont refusés aussi, par `server.sh`.
+2. **Copie** de la démo à côté d'elle, dans `update/` (base, application, fichiers Compose).
+   Refusée s'il ne resterait pas 1 Go libre sur le serveur.
+3. **`deploy.yml`**, comme pour tout déploiement.
+4. **Extensions réinstallées** depuis la nouvelle image (son code vient de passer par-dessus ce
+   qu'elles avaient modifié), réparation rapide, smoke test. La copie est alors supprimée.
+
+Si l'étape 3 ou 4 échoue, la démo est remise telle qu'à l'étape 2, à l'ancienne version, et le
+workflow finit en échec. Cette copie est nécessaire : les serveurs ne sauvegardent que les
+productions, et le retour arrière de `deploy.yml` (`server.sh rollback`) ne remet que l'ancien
+code, sur une base et des extensions que la nouvelle version a pu modifier. Ce qui est saisi
+pendant une mise à jour qui échoue est perdu : prévenir le prospect avant.
+
+Si le retour échoue lui aussi, la copie reste. Pour le relancer, sur le serveur :
+
+```bash
+sudo -u deploy bash /srv/suitecrm/demo-cyclo-simon/server-update.sh update-cancel
+```
+
 `demo-delete.yml` supprime la démo, ses conteneurs, son dossier et ses données, après
 confirmation : l'entrée `confirm` doit redonner le nom de la démo (`demo-cyclo-simon`).
 Jamais la démo du projet lui-même, jamais une production. Pas de sauvegarde avant : les
 serveurs ne sauvegardent que les productions, et une démo se recrée.
 
 Sur le serveur, ces workflows passent par `deploy/server.sh` : `extensions`, `user`,
-`prospect`, `logo` et `remove`, décrites en tête du script.
+`prospect`, `logo`, `update-…` et `remove`, décrites en tête du script.
 
 ## Passage d'une démo en prod
 

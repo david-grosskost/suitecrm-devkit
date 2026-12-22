@@ -4,6 +4,31 @@ Les versions du devkit sont des tags posés à la main (voir
 [Développement](docs/developpement.md#version-et-propagation)). Ce fichier commence à la
 v0.40.0 : les versions précédentes sont décrites par les pull requests de GitHub.
 
+## v0.47.0
+
+**Qui est concerné** : **suitecrm-core** (devkit `^0.47`, `@v0.47.0`, les deux). Les clients
+et les extensions n'ont rien à faire.
+
+### Mettre une démo à jour sans rien perdre
+
+Nouveau workflow `demo-update.yml` : il passe une démo à une version plus récente du core et
+garde ses données, ses comptes, son logo, ses extensions et sa boîte des e-mails. Il refuse
+`demo-core`, une version plus ancienne, et une version à laquelle il manque une extension
+installée.
+
+- Les démos ne sont pas sauvegardées : une copie est faite à côté de la démo avant la mise à
+  jour, puis remise en place si quelque chose échoue. Le retour arrière de `deploy.yml` ne
+  remettait que l'ancien code.
+- `server.sh` : nouvelles commandes `update-prepare`, `update-finish`, `update-cancel` et
+  `update-done`. Voir `docs/workflows.md`, « Mettre une démo à jour ».
+
+### Les e-mails d'une démo survivent à son conteneur
+
+Mailpit gardait les e-mails dans son conteneur : ils disparaissaient quand celui-ci était
+remplacé, par exemple avec une nouvelle version de Mailpit. Ils sont maintenant dans
+`data/mailpit`. Au premier déploiement avec cette version, `server.sh` y recopie ceux de la
+boîte en place.
+
 ## v0.46.0
 
 **Qui est concerné** : **suitecrm-core, le modèle de client et chaque client** (devkit

@@ -860,9 +860,17 @@ update_cancel () {
     info "Aucune mise à jour à annuler : $APP_SLUG reste en $APP_VERSION."
     return 0
   fi
-  for file in compose.yaml "compose.$APP_ENV.yaml" .env .env.local.example; do
-    cp -p "update/$file" "$file"
-  done
+  # The new version may have just moved the emails to data/mailpit
+  # (keep_mailbox), which the former compose files do not know: the new ones
+  # stay then, as « rollback » always does. The image is still the former one.
+  if [ -e data/mailpit ] && ! grep -q 'MP_DATABASE' "update/compose.$APP_ENV.yaml" \
+    && grep -q 'MP_DATABASE' "compose.$APP_ENV.yaml" && compose config --quiet; then
+    info "Fichiers Compose de la version $to gardés, pour la boîte des e-mails."
+  else
+    for file in compose.yaml "compose.$APP_ENV.yaml" .env .env.local.example; do
+      cp -p "update/$file" "$file"
+    done
+  fi
 
   if [ "$from" != "$to" ] && [ "$APP_VERSION" = "$from" ] \
     && [ "$(env_value "$LOCAL_ENV_FILE" APP_PREVIOUS_VERSION)" != "$to" ]; then
