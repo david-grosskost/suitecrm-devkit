@@ -49,13 +49,21 @@ jobs:
           sudo systemctl restart docker
           docker info --format 'Miroirs : {{.RegistryConfig.Mirrors}}'
 
-      # Traefik needs ports 80 and 443. GitHub's image carries Apache and nginx,
-      # normally stopped, but a machine was once handed over with a port taken:
-      # they are stopped, and whatever is still listening is named in the log.
+      # Traefik needs ports 80 and 443. Seen once, on a machine just started:
+      # one of them was taken, by an unknown program, and free on the next try.
+      # GitHub's image carries Apache and nginx: stopped if they run. Anything
+      # else gets 30 seconds to leave, then is named.
       - name: Free ports 80 and 443
         run: |
           sudo systemctl stop apache2 nginx 2>/dev/null || true
-          sudo ss -ltnp | grep -E ':(80|443)[[:space:]]' || echo 'Ports 80 et 443 libres.'
+          for _ in $(seq 1 15); do
+            busy="$(sudo ss -ltnp | grep -E ':(80|443)[[:space:]]' || true)"
+            [ -n "$busy" ] || exit 0
+            echo "$busy"
+            sleep 2
+          done
+          echo "::error title=Port 80 ou 443 déjà pris::$(tr -s ' ' <<< "$busy" | head -1). Relancer le job."
+          exit 1
 
       # The same reverse proxy as on a developer machine: the project's
       # containers join its network and Traefik serves *.dev.localhost.
