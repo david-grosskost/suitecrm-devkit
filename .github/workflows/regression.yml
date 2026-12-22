@@ -32,7 +32,7 @@ env:
 jobs:
   regression:
     runs-on: ubuntu-latest
-    timeout-minutes: 40
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -97,6 +97,26 @@ jobs:
 
       - name: Regression test
         run: make test@regression
+
+      # One line per screen: result, time, problem.
+      - name: Summary
+        if: ${{ !cancelled() }}
+        run: |
+          if [ -f .tools/regression/resume.md ]; then
+            cat .tools/regression/resume.md >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      # Screenshot and trace of each failed screen. No password in them: the
+      # sign-in is not traced, and the instance dies with this machine.
+      - name: Screenshots and traces
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: regression
+          path: .tools/regression/
+          include-hidden-files: true
+          if-no-files-found: ignore
+          retention-days: 7
 
       # make app@logs follows the logs: the last lines are enough here.
       - name: Logs of SuiteCRM

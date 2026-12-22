@@ -1,0 +1,155 @@
+// What every regression test shares: when a SuiteCRM screen is ready, what
+// makes it fail, and the few records the tests create and delete.
+import { expect, test, type FrameLocator, type Locator, type Page } from '@playwright/test';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+
+/** The administrator's session, opened once by session.setup.ts. */
+export const SESSION = '/tmp/regression-session.json';
+
+/** Records created by the tests, deleted at the end by cleanup.teardown.ts. */
+const CREATED = '/tmp/regression-records.json';
+
+export type Created = { module: string; id: string };
+
+/** The lead the setup creates: the demo data has none. */
+export const LEAD = { first_name: 'Camille', last_name: 'Essai-Régression' };
+
+const RAW_LABEL = /\b(?:LBL|LNK|ERR|MSG|NTC)_[A-Z0-9_]{2,}\b/g;
+const PHP_ERROR = /(?:Fatal error|Parse error|Warning|Notice|Deprecated):.{0,300}? on line \d+/g;
+
+// Everything SuiteCRM 8 shows while it loads: the full page spinner (between
+// two screens), the grey skeletons (lists, records, fields, history) and the
+// spinners of the widgets.
+const LOADING = [
+  'app-full-page-spinner',
+  'scrm-table-body-skeleton',
+  'scrm-record-content-skeleton',
+  'scrm-history-sidebar-skeleton-loading',
+  'scrm-loading-spinner',
+  'scrm-inline-loading-spinner',
+  '.box-loading',
+].join(', ');
+
+// How long no indicator must show before the screen is said ready: between
+// two requests, SuiteCRM has none for a moment.
+const CALM = 500;
+
+const READY_TIMEOUT = 25_000;
+
+// Problems seen since watch(), by page.
+const problems = new WeakMap<Page, string[]>();
+
+/** Notes the JavaScript and server errors of a page, from now on. */
+export function watch(page: Page): void {
+  const found: string[] = [];
+  problems.set(page, found);
+  page.on('pageerror', (error) => found.push(`erreur JavaScript : ${error.message}`));
+  page.on('response', (response) => {
+    if (response.status() >= 500) {
+      found.push(`HTTP ${response.status()} : ${new URL(response.url()).pathname}`);
+    }
+  });
+  page.on('console', (message) => {
+    if (message.type() === 'error') {
+      test.info().annotations.push({ type: 'console', description: message.text() });
+    }
+  });
+}
+
+/** The legacy screen (SuiteCRM 7) shown in the page, in its iframe. */
+export function legacy(page: Page): FrameLocator {
+  return page.frameLocator('.classic-view-container iframe');
+}
+
+/**
+ * Waits until a screen is ready: what it must show is there, its legacy
+ * iframe is loaded, and no loading indicator is left.
+ *
+ * Never the network (networkidle): one extension that keeps asking the server
+ * is enough for it never to come, and each screen then waits out the timeout.
+ */
+export async function ready(page: Page, expected: Locator): Promise<void> {
+  await expect(expected).toBeVisible({ timeout: READY_TIMEOUT });
+  for (const frame of page.frames()) {
+    if (frame !== page.mainFrame()) {
+      await frame.waitForLoadState('load', { timeout: READY_TIMEOUT }).catch(() => undefined);
+    }
+  }
+
+  const indicators = page.locator(LOADING).filter({ visible: true });
+  const deadline = Date.now() + READY_TIMEOUT;
+  let calmSince = Date.now();
+  while (Date.now() - calmSince < CALM) {
+    if ((await indicators.count()) > 0) {
+      calmSince = Date.now();
+    }
+    if (Date.now() > deadline) {
+      const names = await indicators.evaluateAll((all) => all.map((one) => one.tagName.toLowerCase()));
+      throw new Error(`chargement sans fin : ${[...new Set(names)].join(', ')}`);
+    }
+    await page.waitForTimeout(100);
+  }
+}
+
+/**
+ * Fails on what was seen since the screen was opened: JavaScript or server
+ * error, PHP error or raw label in the text of the page and of its iframes.
+ */
+export async function expectClean(page: Page, screen: string): Promise<void> {
+  const found = [...(problems.get(page) ?? [])];
+  for (const frame of page.frames()) {
+    const text = await frame.locator('body').innerText({ timeout: 5_000 }).catch(() => '');
+    for (const match of text.match(PHP_ERROR) ?? []) found.push(`erreur PHP : ${match}`);
+    for (const match of text.match(RAW_LABEL) ?? []) found.push(`libellé non traduit : ${match}`);
+  }
+  const unique = [...new Set(found)];
+  expect(unique, `${screen} :\n  ${unique.join('\n  ')}`).toEqual([]);
+}
+
+/** Opens a screen by its address, waits for it, and checks it. */
+export async function openScreen(page: Page, route: string, expected: Locator, screen: string): Promise<void> {
+  await page.goto(route);
+  await ready(page, expected);
+  await expectClean(page, screen);
+}
+
+// SuiteCRM's own API, as its pages call it.
+async function graphql(page: Page, query: string, input: object): Promise<any> {
+  const token = (await page.context().cookies()).find((cookie) => cookie.name === 'XSRF-TOKEN')?.value ?? '';
+  const answer = await page.request.post('/api/graphql', {
+    headers: { 'X-XSRF-TOKEN': decodeURIComponent(token) },
+    data: { query, variables: { input } },
+  });
+  const body = await answer.json().catch(() => ({}));
+  if (!answer.ok() || body.errors) {
+    throw new Error(`API de SuiteCRM : HTTP ${answer.status()} ${JSON.stringify(body.errors ?? '')}`);
+  }
+  return body.data;
+}
+
+export function created(): Created[] {
+  return existsSync(CREATED) ? JSON.parse(readFileSync(CREATED, 'utf8')) : [];
+}
+
+/** Remembers a record to delete at the end. */
+export function remember(module: string, id: string): void {
+  writeFileSync(CREATED, JSON.stringify([...created(), { module, id }]));
+}
+
+export async function createRecord(page: Page, module: string, attributes: object): Promise<void> {
+  const data = await graphql(
+    page,
+    'mutation($input: saveRecordInput!) { saveRecord(input: $input) { record { _id } } }',
+    { module, attributes },
+  );
+  remember(module, data.saveRecord.record._id);
+}
+
+export async function deleteRecord(page: Page, { module, id }: Created): Promise<void> {
+  const data = await graphql(
+    page,
+    'mutation($input: createProcessInput!) { createProcess(input: $input) { process { status } } }',
+    { type: 'bulk-delete', options: { module, action: 'bulk-delete', ids: [id] } },
+  );
+  expect(data.createProcess.process.status, `suppression de ${module} ${id}`).toBe('success');
+}

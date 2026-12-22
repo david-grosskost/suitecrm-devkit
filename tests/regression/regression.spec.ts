@@ -1,112 +1,111 @@
-// The main screens of SuiteCRM still work with every installed extension.
-// Each screen fails on: an uncaught JavaScript error, a server error (HTTP
-// 5xx), a PHP error printed in the page, or a raw label key (LBL_…, LNK_…),
-// the sign of a broken translation. The legacy screens (iframe) are checked
-// too. Console errors that are not uncaught are listed, not failed: SuiteCRM
-// logs some on its own.
-import { test, expect, type Page } from '@playwright/test';
+// The main screens of SuiteCRM still work with every installed extension, all
+// together. Each screen fails on: an uncaught JavaScript error, a server
+// error (HTTP 5xx), a PHP error printed in the page, or a raw label key
+// (LBL_…, LNK_…), the sign of a broken translation. The legacy screens
+// (iframe) are checked too. Console errors that are not uncaught are noted,
+// not failed: SuiteCRM logs some on its own.
+//
+// 15 screens at most: this runs on every pull request.
+import { expect, test, type Page } from '@playwright/test';
+import { expectClean, LEAD, legacy, openScreen, ready, remember, watch } from './suitecrm';
 
-const user = process.env.ADMIN_USER ?? '';
-const password = process.env.ADMIN_PASSWORD ?? '';
+const ACCOUNT = "L'Atelier de test";
 
-const RAW_LABEL = /\b(?:LBL|LNK|ERR|MSG|NTC)_[A-Z0-9_]{2,}\b/g;
-const PHP_ERROR = /(?:Fatal error|Parse error|Warning|Notice|Deprecated):.{0,300}? on line \d+/g;
+// Address of the account saved by the tests, for the ones that open it again.
+let accountUrl = '';
 
-// Problems seen while a screen is open, reset by watch().
-let problems: string[] = [];
+const SAVE = /sauvegarder|enregistrer|save/i;
 
-function watch(page: Page): void {
-  problems = [];
-  page.on('pageerror', (error) => problems.push(`erreur JavaScript : ${error.message}`));
-  page.on('response', (response) => {
-    if (response.status() >= 500) {
-      problems.push(`HTTP ${response.status()} : ${response.url()}`);
-    }
-  });
-  page.on('console', (message) => {
-    if (message.type() === 'error') {
-      test.info().annotations.push({ type: 'console', description: message.text() });
-    }
-  });
+test.beforeEach(({ page }) => watch(page));
+
+async function openFirstRecord(page: Page, module: string, name: string): Promise<void> {
+  const link = page.locator(`a[href*="/${module}/record/"]`).first();
+  await page.goto(`/#/${module}`);
+  await ready(page, page.locator('table.list-view-table').first());
+  test.skip((await link.count()) === 0, `aucun enregistrement dans ${name} : lancer « make db@seed »`);
+
+  const title = (await link.innerText()).trim();
+  await link.click();
+  await expect(page).toHaveURL(new RegExp(`/${module}/record/`));
+  await ready(page, page.locator('.record-view-name-label').filter({ hasText: title }));
+  await expectClean(page, `fiche ${name}`);
 }
 
-async function login(page: Page): Promise<void> {
-  await page.goto('/');
-  await page.locator('input:not([type="password"]):not([type="hidden"])').first().fill(user);
-  await page.locator('input[type="password"]').fill(password);
-  await page.getByRole('button', { name: /se connecter|log in/i }).click();
-  await expect(page).toHaveURL(/#\/home/, { timeout: 60_000 });
-}
-
-// Opens a screen and waits until SuiteCRM has stopped loading it.
-async function open(page: Page, route: string): Promise<void> {
-  await page.goto(route);
-  await page.waitForLoadState('networkidle', { timeout: 60_000 }).catch(() => undefined);
-}
-
-// Checks the text of the page and of its legacy iframes, then the problems
-// collected since the screen was opened.
-async function expectClean(page: Page, screen: string): Promise<void> {
-  const found = [...problems];
-  for (const frame of page.frames()) {
-    const text = await frame.locator('body').innerText({ timeout: 10_000 }).catch(() => '');
-    for (const match of text.match(PHP_ERROR) ?? []) found.push(`erreur PHP : ${match}`);
-    for (const match of new Set(text.match(RAW_LABEL) ?? [])) found.push(`libellé non traduit : ${match}`);
-  }
-  expect(found, `${screen} :\n  ${found.join('\n  ')}`).toEqual([]);
-}
-
-test.beforeEach(async ({ page }) => {
-  test.skip(!user || !password, 'ADMIN_USER ou ADMIN_PASSWORD absent');
-  await login(page);
-  watch(page);
+test('Accueil', async ({ page }) => {
+  await openScreen(page, '/#/home', legacy(page).locator('#pageContainer'), 'Accueil');
 });
 
 for (const [module, name] of [
   ['accounts', 'Comptes'],
   ['contacts', 'Contacts'],
   ['opportunities', 'Affaires'],
+  ['leads', 'Prospects'],
 ] as const) {
   test(`${name} : liste`, async ({ page }) => {
-    await open(page, `/#/${module}`);
-    await expect(page.locator('table').first()).toBeVisible({ timeout: 30_000 });
-    await expectClean(page, `liste des ${name}`);
+    await openScreen(page, `/#/${module}`, page.locator('table.list-view-table').first(), `liste des ${name}`);
   });
 
   test(`${name} : fiche`, async ({ page }) => {
-    await open(page, `/#/${module}`);
-    const link = page.locator(`a[href*="/${module}/record/"]`).first();
-    const exists = await link
-      .waitFor({ state: 'visible', timeout: 15_000 })
-      .then(() => true, () => false);
-    test.skip(!exists, `aucun enregistrement dans ${name} : lancer « make db@seed »`);
-
-    const title = (await link.innerText()).trim();
-    await link.click();
-    await expect(page).toHaveURL(new RegExp(`/${module}/record/`));
-    await page.waitForLoadState('networkidle', { timeout: 60_000 }).catch(() => undefined);
-    await expect(page.getByText(title, { exact: true }).first()).toBeVisible({ timeout: 30_000 });
-    await expectClean(page, `fiche ${name}`);
-  });
-
-  test(`${name} : création`, async ({ page }) => {
-    await open(page, `/#/${module}/edit`);
-    await expect(page.getByRole('button', { name: /sauvegarder|enregistrer|save/i }).first()).toBeVisible({ timeout: 30_000 });
-    await expectClean(page, `création ${name}`);
+    await openFirstRecord(page, module, name);
   });
 }
 
+// A real save, through the form.
+test('Comptes : création et enregistrement', async ({ page }) => {
+  const save = page.getByRole('button', { name: SAVE }).first();
+  await openScreen(page, '/#/accounts/edit', save, 'création Comptes');
+
+  await page.locator('.dynamic-field-name-name input').first().fill(ACCOUNT);
+  await save.click();
+  await expect(page).toHaveURL(/\/accounts\/record\/[0-9a-f-]{36}/, { timeout: 20_000 });
+  accountUrl = page.url();
+  remember('accounts', /record\/([0-9a-f-]{36})/.exec(accountUrl)![1]);
+  await ready(page, page.locator('.record-view-name-label'));
+  await expectClean(page, 'enregistrement du Compte');
+});
+
+// Same record, opened again: its name as it was typed, not L&#039;Atelier.
+test('Comptes : apostrophe dans le nom', async ({ page }) => {
+  test.skip(accountUrl === '', 'le Compte de test n’a pas été enregistré');
+  await page.goto(accountUrl);
+  const name = page.locator('.record-view-name-label');
+  await ready(page, name);
+  expect((await name.innerText()).trim(), 'nom affiché dans la fiche').toBe(ACCOUNT);
+});
+
+test('Affaires : création', async ({ page }) => {
+  await openScreen(page, '/#/opportunities/edit', page.getByRole('button', { name: SAVE }).first(), 'création Affaires');
+});
+
+test('Agenda', async ({ page }) => {
+  await openScreen(page, '/#/calendar', legacy(page).locator('.fc-view-container, .fc-view').first(), 'Agenda');
+});
+
+test('Recherche globale', async ({ page }) => {
+  await page.goto('/#/accounts');
+  const box = page.locator('.search-bar-global input').filter({ visible: true }).first();
+  await ready(page, box);
+  await box.fill(LEAD.last_name);
+  await box.press('Enter');
+  await ready(page, legacy(page).getByRole('link', { name: LEAD.last_name }).first());
+  await expectClean(page, 'recherche globale');
+});
+
 test('Administration', async ({ page }) => {
-  await open(page, '/#/administration');
-  await expect(page.getByText(/paramètres système|system settings/i).filter({ visible: true }).first()).toBeVisible({ timeout: 30_000 });
-  await expectClean(page, 'Administration');
+  await openScreen(
+    page,
+    '/#/administration',
+    page.getByText(/paramètres système|system settings/i).filter({ visible: true }).first(),
+    'Administration',
+  );
 });
 
 test('Chargeur de module', async ({ page }) => {
   // The route is case-sensitive: the legacy action is UpgradeWizard.
-  await open(page, '/#/administration/UpgradeWizard?view=module');
-  await expect(
-    page.frameLocator('iframe').first().getByText(/chargeur de module|module loader/i).first(),
-  ).toBeVisible({ timeout: 30_000 });
-  await expectClean(page, 'Chargeur de module');
+  await openScreen(
+    page,
+    '/#/administration/UpgradeWizard?view=module',
+    legacy(page).getByText(/chargeur de module|module loader/i).first(),
+    'Chargeur de module',
+  );
 });

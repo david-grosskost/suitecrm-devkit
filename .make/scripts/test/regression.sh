@@ -6,8 +6,12 @@
 # or a raw label key (LBL_…, LNK_…). The tests are the devkit's
 # tests/regression/, shared by every SuiteCRM project.
 #
+# The report is in .tools/regression/: resume.md (one line per screen), and
+# for a failed screen, its screenshot and its Playwright trace (essais/).
+#
 # Local only (and the CI, which runs a local instance): the test opens
-# creation forms and needs the administrator's password.
+# creation forms, saves an account and a lead (deleted at the end), and needs
+# the administrator's password.
 #
 # @usage make test@regression
 set -euo pipefail
@@ -21,4 +25,11 @@ require_app_env test@regression local
   || die "test@regression : ADMIN_PASSWORD absent de .env.local"
 
 "$SCRIPTS/app/repair.sh"
-playwright_run regression
+report=.tools/regression
+rm -rf "$report"
+mkdir -p "$report"
+playwright_run regression "$report" || {
+  info "Résumé : $report/resume.md ; captures et traces : $report/essais/"
+  info "Une trace s'ouvre par glisser-déposer sur https://trace.playwright.dev"
+  exit 1
+}
