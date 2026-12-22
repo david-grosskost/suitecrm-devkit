@@ -20,7 +20,8 @@ const SAVE = /sauvegarder|enregistrer|save/i;
 test.beforeEach(({ page }) => watch(page));
 
 async function openFirstRecord(page: Page, module: string, name: string): Promise<void> {
-  const link = page.locator(`a[href*="/${module}/record/"]`).first();
+  // In the list only: the menu holds links to the records seen last, hidden.
+  const link = page.locator(`table.list-view-table a[href*="/${module}/record/"]`).first();
   await page.goto(`/#/${module}`);
   await ready(page, page.locator('table.list-view-table').first());
   test.skip((await link.count()) === 0, `aucun enregistrement dans ${name} : lancer « make db@seed »`);
