@@ -1,0 +1,335 @@
+# Updates a demo to a newer version of the project, and keeps what was typed
+# in it: data, accounts and passwords, logo, installed extensions, inbox.
+# Called by the project's « Mettre à jour une démo » workflow (launched by the
+# suite-manager through the GitHub API):
+#   jobs:
+#     update:
+#       uses: david-grosskost/suitecrm-devkit/.github/workflows/demo-update.yml@vX.Y.Z
+#       with:
+#         demo: Cyclo Simon                      # as in deploy.yml
+#         version: 0.35.0                        # empty: the latest release
+#         server_host: vps-ovh.example.com       # optional, from the suite-manager
+#         server_host_key: ssh-ed25519 AAAA…     # with server_host
+#       secrets: inherit
+#
+# 1. prepare: refuses the project's own demo (demo-core), a version not newer
+#    than the one running, an installed extension missing from the new image;
+#    then copies the demo next to itself (server.sh update-prepare).
+# 2. deploy: deploy.yml, as for any deployment (backup of the server, smoke
+#    test, inbox still behind its password). Creates nothing, asks nothing: an
+#    existing demo keeps its .env.local, its data and its inbox password.
+# 3. finish: the extensions installed again from the new image, quick repair,
+#    smoke test (server.sh update-finish). If the deployment or this fails:
+#    the copy is put back (server.sh update-cancel), the demo is what it was
+#    before the update, and the run fails.
+#
+# The demos are not backed up (the servers back up the productions only):
+# deploy.yml's own way back runs the former code again, on data and extensions
+# the new version may have changed. Hence the copy, deleted at the end. What
+# is typed during a failed update is lost.
+#
+# server.sh here is that of the devkit of the branch that runs the workflow,
+# beside the demo's own (server-update.sh): deploy.yml puts that of the
+# version deployed, perhaps older than these commands.
+#
+# Settings: those of deploy.yml for the environment demo.
+name: Update a demo
+
+on:
+  workflow_call:
+    inputs:
+      demo:
+        description: Name of the client (as in deploy.yml)
+        type: string
+        required: true
+      version:
+        description: Version to update to, with or without its leading v (empty, the latest release)
+        type: string
+        default: ""
+      server_host:
+        description: Server of the demo, from the suite-manager (empty, the environment's DEPLOY_HOST)
+        type: string
+        default: ""
+      server_host_key:
+        description: Its SSH public key, a known_hosts line without the host (with server_host)
+        type: string
+        default: ""
+    secrets:
+      DEPLOY_SSH_KEY:
+        required: true
+      # DNS of the demo (deploy.yml).
+      OVH_APPLICATION_KEY:
+        required: false
+      OVH_APPLICATION_SECRET:
+        required: false
+      OVH_CONSUMER_KEY:
+        required: false
+    outputs:
+      previous_version:
+        description: Version before the update
+        value: ${{ jobs.prepare.outputs.previous_version }}
+      version:
+        description: Version asked for
+        value: ${{ jobs.prepare.outputs.version }}
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  DOCKER_HUB_MIRROR: mirror.gcr.io/
+
+jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    environment:
+      name: demo
+      url: https://${{ steps.settings.outputs.app_host }}
+    # Never during another operation on the same demo.
+    concurrency:
+      group: deploy-${{ github.repository }}-${{ inputs.demo }}
+      cancel-in-progress: false
+    permissions:
+      contents: read
+    outputs:
+      app_slug: ${{ steps.settings.outputs.app_slug }}
+      app_host: ${{ steps.settings.outputs.app_host }}
+      version: ${{ steps.settings.outputs.version }}
+      previous_version: ${{ steps.prepare.outputs.previous_version }}
+    env:
+      DEMO: ${{ inputs.demo }}
+      ENV_APP_SLUG: ${{ vars.APP_SLUG }}
+      ENV_APP_HOST: ${{ vars.APP_HOST }}
+      DEPLOY_HOST: ${{ inputs.server_host || vars.DEPLOY_HOST }}
+      DEPLOY_USER: ${{ vars.DEPLOY_USER }}
+      VERSION: ${{ inputs.version }}
+      SERVER_HOST: ${{ inputs.server_host }}
+      SERVER_HOST_KEY: ${{ inputs.server_host_key }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Check the settings
+        id: settings
+        run: |
+          failed=0
+          error () { echo "::error::$*"; failed=1; }
+          for key in ENV_APP_SLUG ENV_APP_HOST DEPLOY_HOST DEPLOY_USER; do
+            [ -n "${!key}" ] || error "variable ${key#ENV_} manquante (environnement demo ou dépôt)"
+          done
+
+          # Same rule as deploy.yml.
+          name="$(printf '%s' "$DEMO" | LC_ALL=C.UTF-8 iconv -f UTF-8 -t ASCII//TRANSLIT \
+            | tr '[:upper:]' '[:lower:]' | sed -E 's/[^a-z0-9]+/-/g; s/^-+//; s/-+$//')"
+          name="${name#demo-}"
+          app_slug="demo-$name" app_host="demo-$name.${ENV_APP_HOST#*.}"
+          { [ -n "$name" ] && [ "${#app_slug}" -le 40 ]; } || error "nom de démo invalide : « $DEMO »"
+          if [ "$app_slug" = "$ENV_APP_SLUG" ] || [ "$app_slug" = demo-core ]; then
+            error "$app_slug est la démo du projet lui-même : jamais mise à jour ici"
+          fi
+          if [ -n "$SERVER_HOST$SERVER_HOST_KEY" ]; then
+            [[ $SERVER_HOST =~ ^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$ ]] || error "server_host invalide : « $SERVER_HOST »"
+            [[ $SERVER_HOST_KEY =~ ^(ssh-ed25519|ecdsa-sha2-nistp(256|384|521)|ssh-rsa)\ [A-Za-z0-9+/]+={0,3}$ ]] \
+              || error "server_host_key invalide (attendu : ssh-ed25519 AAAA…)"
+          fi
+
+          version="${VERSION#v}"
+          if [ -z "$version" ]; then
+            version="$(gh release view --repo "$GITHUB_REPOSITORY" --json tagName --jq .tagName)"
+            version="${version#v}"
+            echo "Dernière version publiée : $version"
+          elif ! [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            error "version invalide : « $version » (attendu : 1.2.3, ou un tag v1.2.3)"
+          elif ! gh release view "v$version" --repo "$GITHUB_REPOSITORY" --json tagName > /dev/null; then
+            error "version v$version introuvable dans les releases de $GITHUB_REPOSITORY"
+          fi
+          [ "$failed" = 0 ] || exit 1
+
+          {
+            echo "APP_SLUG=$app_slug"
+            echo "APP_VERSION=$version"
+            echo "TARGET=$DEPLOY_USER@$DEPLOY_HOST"
+            echo "REMOTE_DIR=/srv/suitecrm/$app_slug"
+          } >> "$GITHUB_ENV"
+          {
+            echo "app_slug=$app_slug"
+            echo "app_host=$app_host"
+            echo "version=$version"
+          } >> "$GITHUB_OUTPUT"
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      # The devkit version of the project (composer.lock), for deploy/dns.sh.
+      # PHP and Composer of GitHub's machine: the project's Makefile would pull
+      # composer:2 from Docker Hub, which limits GitHub's shared addresses (429).
+      - name: Set up PHP and Composer
+        uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # 2.40.0
+        with:
+          php-version: '8.4'
+          tools: composer
+          coverage: none
+
+      - name: Install the devkit
+        env:
+          COMPOSER_ROOT_VERSION: dev-main
+        run: composer install --no-interaction --no-progress
+
+      - name: Configure SSH
+        env:
+          DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          DEPLOY_KNOWN_HOSTS: ${{ inputs.server_host_key != '' && format('{0} {1}', inputs.server_host, inputs.server_host_key) || vars.DEPLOY_KNOWN_HOSTS }}
+        run: |
+          [ -n "$DEPLOY_KNOWN_HOSTS" ] || { echo "::error::variable DEPLOY_KNOWN_HOSTS manquante"; exit 1; }
+          install -m 700 -d ~/.ssh
+          printf '%s\n' "$DEPLOY_KNOWN_HOSTS" > ~/.ssh/known_hosts
+          ( umask 077 && printf '%s\n' "$DEPLOY_SSH_KEY" > ~/.ssh/id_ed25519 )
+
+      # Refusals come before anything is touched: their message is the job's error.
+      - name: Check and copy ${{ env.APP_SLUG }} before ${{ env.APP_VERSION }}
+        id: prepare
+        run: |
+          # shellcheck disable=SC2029 # expanded here on purpose: checked values
+          ssh "$TARGET" "test -f '$REMOTE_DIR/.env.local'" \
+            || { echo "::error::pas de démo $APP_SLUG sur $DEPLOY_HOST"; exit 1; }
+          scp -q vendor/david-grosskost/suitecrm-devkit/deploy/server.sh "$TARGET:$REMOTE_DIR/server-update.sh"
+          log="$(mktemp)"
+          # shellcheck disable=SC2029 # expanded here on purpose: checked values
+          if ! ssh "$TARGET" "PROJECT_DEMO='$ENV_APP_SLUG' bash '$REMOTE_DIR/server-update.sh' update-prepare '$APP_VERSION'" 2>&1 | tee "$log"; then
+            reason="$(sed -n 's/^server : //p' "$log" | tail -n 1)"
+            echo "::error::${reason:-préparation en échec : voir le journal}"
+            echo "❌ $APP_SLUG non mise à jour, rien n'a changé : ${reason:-voir les étapes}" >> "$GITHUB_STEP_SUMMARY"
+            # shellcheck disable=SC2029 # expanded here on purpose: checked values
+            ssh "$TARGET" "rm -f '$REMOTE_DIR/server-update.sh'" || true
+            exit 1
+          fi
+          previous="$(sed -nE 's/^ *Prête à passer de ([0-9.]+) à .*/\1/p' "$log")"
+          echo "previous_version=$previous" >> "$GITHUB_OUTPUT"
+
+      - name: Remove the SSH key
+        if: always()
+        run: rm -f ~/.ssh/id_ed25519
+
+  deploy:
+    needs: prepare
+    permissions:
+      contents: read
+    uses: ./.github/workflows/deploy.yml
+    with:
+      environment: demo
+      version: ${{ needs.prepare.outputs.version }}
+      demo: ${{ inputs.demo }}
+      server_host: ${{ inputs.server_host }}
+      server_host_key: ${{ inputs.server_host_key }}
+    secrets: inherit
+
+  finish:
+    needs: [prepare, deploy]
+    # Also after a failed or cancelled deployment: the copy is put back.
+    if: always() && needs.prepare.result == 'success'
+    runs-on: ubuntu-latest
+    environment:
+      name: demo
+      url: https://${{ needs.prepare.outputs.app_host }}
+    concurrency:
+      group: deploy-${{ github.repository }}-${{ inputs.demo }}
+      cancel-in-progress: false
+    permissions:
+      contents: read
+    env:
+      # Read by make test@smoke.
+      APP_ENV: demo
+      APP_SLUG: ${{ needs.prepare.outputs.app_slug }}
+      APP_HOST: ${{ needs.prepare.outputs.app_host }}
+      APP_VERSION: ${{ needs.prepare.outputs.version }}
+      PREVIOUS_VERSION: ${{ needs.prepare.outputs.previous_version }}
+      REMOTE_DIR: /srv/suitecrm/${{ needs.prepare.outputs.app_slug }}
+      DEPLOY_HOST: ${{ inputs.server_host || vars.DEPLOY_HOST }}
+      DEPLOY_USER: ${{ vars.DEPLOY_USER }}
+      TARGET: ${{ vars.DEPLOY_USER }}@${{ inputs.server_host || vars.DEPLOY_HOST }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      # The devkit version of the project (composer.lock), for deploy/dns.sh.
+      # PHP and Composer of GitHub's machine: the project's Makefile would pull
+      # composer:2 from Docker Hub, which limits GitHub's shared addresses (429).
+      - name: Set up PHP and Composer
+        uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # 2.40.0
+        with:
+          php-version: '8.4'
+          tools: composer
+          coverage: none
+
+      - name: Install the devkit
+        env:
+          COMPOSER_ROOT_VERSION: dev-main
+        run: composer install --no-interaction --no-progress
+
+      - name: Configure SSH
+        env:
+          DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          DEPLOY_KNOWN_HOSTS: ${{ inputs.server_host_key != '' && format('{0} {1}', inputs.server_host, inputs.server_host_key) || vars.DEPLOY_KNOWN_HOSTS }}
+        run: |
+          [ -n "$DEPLOY_KNOWN_HOSTS" ] || { echo "::error::variable DEPLOY_KNOWN_HOSTS manquante"; exit 1; }
+          install -m 700 -d ~/.ssh
+          printf '%s\n' "$DEPLOY_KNOWN_HOSTS" > ~/.ssh/known_hosts
+          ( umask 077 && printf '%s\n' "$DEPLOY_SSH_KEY" > ~/.ssh/id_ed25519 )
+
+      - name: Install the extensions again and repair
+        id: finish
+        if: needs.deploy.result == 'success'
+        run: |
+          # shellcheck disable=SC2029 # expanded here on purpose: checked values
+          ssh "$TARGET" "bash '$REMOTE_DIR/server-update.sh' update-finish"
+
+      - name: Smoke test
+        id: smoke
+        if: needs.deploy.result == 'success'
+        run: make test@smoke
+
+      - name: Forget the copy
+        if: steps.smoke.outcome == 'success'
+        run: |
+          # shellcheck disable=SC2029 # expanded here on purpose: checked values
+          ssh "$TARGET" "bash '$REMOTE_DIR/server-update.sh' update-done && rm -f '$REMOTE_DIR/server-update.sh'"
+
+      # server-update.sh stays only if this fails: to run it again by hand.
+      - name: Put the demo back as it was
+        id: cancel
+        if: always() && steps.smoke.outcome != 'success'
+        run: |
+          echo "::error::mise à jour vers $APP_VERSION en échec : retour à $PREVIOUS_VERSION"
+          # shellcheck disable=SC2029 # expanded here on purpose: checked values
+          ssh "$TARGET" "bash '$REMOTE_DIR/server-update.sh' update-cancel && rm -f '$REMOTE_DIR/server-update.sh'"
+          make test@smoke
+
+      - name: Summary
+        if: always()
+        run: |
+          if [ "${{ steps.smoke.outcome }}" = success ]; then
+            {
+              echo "✅ $APP_SLUG mise à jour : https://$APP_HOST"
+              echo ""
+              echo "| Avant | Après |"
+              echo "|---|---|"
+              echo "| $PREVIOUS_VERSION | $APP_VERSION |"
+              echo ""
+              echo "Données, comptes, logo, extensions et boîte des e-mails gardés."
+            } >> "$GITHUB_STEP_SUMMARY"
+          elif [ "${{ steps.cancel.outcome }}" = success ]; then
+            echo "❌ $APP_SLUG non mise à jour vers $APP_VERSION : elle est revenue en $PREVIOUS_VERSION, telle qu'avant (https://$APP_HOST)" >> "$GITHUB_STEP_SUMMARY"
+          else
+            {
+              echo "❌ $APP_SLUG : mise à jour vers $APP_VERSION **et** retour à $PREVIOUS_VERSION en échec."
+              echo ""
+              echo "La copie est toujours sur le serveur. Pour réessayer le retour :"
+              echo "\`sudo -u deploy bash $REMOTE_DIR/server-update.sh update-cancel\`"
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      # A deployment that failed fails the run already; this job only after
+      # its own failure.
+      - name: Fail if the demo was not updated
+        if: always() && steps.smoke.outcome != 'success'
+        run: exit 1
+
+      - name: Remove the SSH key
+        if: always()
+        run: rm -f ~/.ssh/id_ed25519

@@ -46,8 +46,12 @@ services:
       # user and the hash of the password: the one chosen in the suite-manager,
       # else MAILPIT_PASSWORD of .env.local.
       MP_UI_AUTH_FILE: /etc/mailpit/auth
+      # Outside the container: the messages survive its replacement (a new
+      # Mailpit version, an update of the demo).
+      MP_DATABASE: /data/mailpit.db
     volumes:
       - ./mailpit.auth:/etc/mailpit/auth:ro
+      - ./data/mailpit:/data
     networks:
       - proxy
       - default
