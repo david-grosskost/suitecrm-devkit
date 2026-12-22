@@ -81,7 +81,17 @@ export function legacy(page: Page): FrameLocator {
  * is enough for it never to come, and each screen then waits out the timeout.
  */
 export async function ready(page: Page, expected: Locator): Promise<void> {
-  await expect(expected).toBeVisible({ timeout: READY_TIMEOUT });
+  try {
+    await expect(expected, 'l’écran n’affiche pas ce qu’il doit').toBeVisible({ timeout: READY_TIMEOUT });
+  } catch (error) {
+    // The cause first, when it was seen (HTTP 500…): what is missing only
+    // follows from it.
+    const causes = page.isClosed() ? [] : await found(page);
+    if (error instanceof Error && causes.length > 0) {
+      error.message = `${causes.join('\n')}\n${error.message}`;
+    }
+    throw error;
+  }
   for (const frame of page.frames()) {
     if (frame !== page.mainFrame()) {
       await frame.waitForLoadState('load', { timeout: READY_TIMEOUT }).catch(() => undefined);
@@ -103,21 +113,24 @@ export async function ready(page: Page, expected: Locator): Promise<void> {
   }
 }
 
-/**
- * Fails on what was seen since the screen was opened: JavaScript or server
- * error, then PHP error, raw label or HTML code in the text of the page and
- * of its iframes.
- */
-export async function expectClean(page: Page, screen: string): Promise<void> {
-  const found = [...(problems.get(page) ?? [])];
+// What is wrong on the page: JavaScript and server errors since watch(), then
+// PHP errors, raw labels and HTML codes in its text and in its iframes'.
+async function found(page: Page): Promise<string[]> {
+  const all = [...(problems.get(page) ?? [])];
   for (const frame of page.frames()) {
     const text = await frame.locator('body').innerText({ timeout: 5_000 }).catch(() => '');
-    for (const match of text.match(PHP_ERROR) ?? []) found.push(`erreur PHP : ${match}`);
-    for (const match of text.match(RAW_LABEL) ?? []) found.push(`libellé non traduit : ${match}`);
-    for (const match of text.match(ENCODED) ?? []) found.push(`code HTML affiché : ${match}`);
+    for (const match of text.match(PHP_ERROR) ?? []) all.push(`erreur PHP : ${match}`);
+    for (const match of text.match(RAW_LABEL) ?? []) all.push(`libellé non traduit : ${match}`);
+    for (const match of text.match(ENCODED) ?? []) all.push(`code HTML affiché : ${match}`);
   }
-  const unique = [...new Set(found)];
-  expect(unique, `${screen} :\n  ${unique.join('\n  ')}`).toEqual([]);
+
+  return [...new Set(all)];
+}
+
+/** Fails on anything wrong seen since the screen was opened (see found). */
+export async function expectClean(page: Page, screen: string): Promise<void> {
+  const all = await found(page);
+  expect(all, `${screen} :\n  ${all.join('\n  ')}`).toEqual([]);
 }
 
 /** Opens a screen by its address, waits for it, and checks it. */

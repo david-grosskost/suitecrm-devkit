@@ -15,8 +15,14 @@ const problem = (result: TestResult): string => {
   const message = plain(result.error?.message ?? '').replace(/^Error: /, '');
   const lines = message.split('\n').map((line) => line.trim()).filter(Boolean);
   const end = lines.findIndex((line) => /^(expect\(|Call log|- Expected|Expected|Locator:)/.test(line));
+  const said = (end > 0 ? lines.slice(0, end) : lines.slice(0, 5)).slice(0, 12);
+  // What was looked for on the screen, when it is the only clue.
+  const locator = lines.find((line) => line.startsWith('Locator:'));
+  if (locator !== undefined && !said.includes(locator)) {
+    said.push(locator.replace(/^Locator:\s*/, 'attendu : '));
+  }
 
-  return (end > 0 ? lines.slice(0, end) : lines.slice(0, 5)).slice(0, 12).join('\n').slice(0, 900);
+  return said.join('\n').slice(0, 900);
 };
 
 export default class FrenchReport implements Reporter {
