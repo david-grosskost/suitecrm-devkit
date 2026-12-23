@@ -36,7 +36,8 @@
 # previous version is put back (server.sh rollback) and the job fails.
 #
 # Settings of the GitHub environment (production: required reviewer, v* tags):
-#   variables APP_SLUG (instance name, unique on the server) and APP_HOST
+#   variables APP_SLUG (instance name, unique on the server) and APP_HOST;
+#   production, optional: SMTP_* (mail server), STANDBY_SETTING (standby copy)
 # Settings of the repository:
 #   secret DEPLOY_SSH_KEY, variables DEPLOY_HOST, DEPLOY_USER, DEPLOY_KNOWN_HOSTS
 name: Deploy
@@ -150,6 +151,10 @@ jobs:
       SMTP_USER: ${{ vars.SMTP_USER }}
       SMTP_FROM_ADDRESS: ${{ vars.SMTP_FROM_ADDRESS }}
       SMTP_FROM_NAME: ${{ vars.SMTP_FROM_NAME }}
+      # Standby copy of a production (environment production), added to its
+      # .env: default, off, or the minutes between two copies. Optional:
+      # without it, the project's .env, else the server decides.
+      STANDBY_SETTING: ${{ vars.STANDBY_SETTING }}
       GH_TOKEN: ${{ github.token }}
     steps:
       - name: Check the settings
@@ -187,6 +192,13 @@ jobs:
             [ "$ENVIRONMENT" = demo ] || { echo "::error::mailpit_password_hash : environnement demo uniquement"; failed=1; }
             [[ $MAILPIT_PASSWORD_HASH =~ ^\$2[aby]\$[0-9]{2}\$[./A-Za-z0-9]{53}$ ]] \
               || { echo "::error::mailpit_password_hash invalide (attendu : empreinte bcrypt \$2y\$…)"; failed=1; }
+          fi
+          # The standby copy of a production; a demo or a staging has none.
+          if [ "${app_env:-}" = prod ]; then
+            case "$STANDBY_SETTING" in
+              ""|default|off|15|30|60|120|240|720|1440) ;;
+              *) echo "::error::STANDBY_SETTING invalide : « $STANDBY_SETTING » (attendu : default, off, 15, 30, 60, 120, 240, 720 ou 1440)"; failed=1 ;;
+            esac
           fi
           [ "$failed" = 0 ] || exit 1
 
@@ -312,6 +324,16 @@ jobs:
             else echo "::error::$file introuvable, ni dans le projet ni dans le devkit"; exit 1
             fi
           done
+          # The standby copy chosen for a production, after the project's own
+          # lines: the last one wins (standby_settings, server repository).
+          # Starts with a line break: .env may not end with one.
+          if [ "$APP_ENV" = prod ]; then
+            case "$STANDBY_SETTING" in
+              ""|default) ;;
+              off) printf '\nSTANDBY=off\n' >> .env ;;
+              *) printf '\nSTANDBY=on\nSTANDBY_EVERY=%s\n' "$STANDBY_SETTING" >> .env ;;
+            esac
+          fi
           scp -q "${files[@]}" .env "$devkit/deploy/server.sh" "$TARGET:$REMOTE_DIR/"
 
       - name: Deploy ${{ env.APP_VERSION }} to https://${{ env.APP_HOST }}
