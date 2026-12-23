@@ -192,6 +192,22 @@ règle l'envoi dans SuiteCRM (Administration › Paramètres e-mails), et le bou
 un e-mail de test » de cet écran vérifie le réglage. Le pare-feu des serveurs ne laisse
 sortir les e-mails que des prods (réseau `smtp-out`, dépôt server).
 
+### La fréquence de la copie de secours d'une prod
+
+Facultative : la variable `STANDBY_SETTING` de l'environnement GitHub `production`, écrite
+par le Suite Manager. Chaque déploiement de la prod la vérifie dès sa première étape, puis
+ajoute les lignes correspondantes à la fin du `.env` copié sur le serveur :
+
+| Valeur | Effet au déploiement |
+|---|---|
+| absente, vide ou `default` | rien n'est ajouté : le `.env` du dépôt client, sinon le réglage du serveur |
+| `15`, `30`, `60`, `120`, `240`, `720`, `1440` | `STANDBY=on` et `STANDBY_EVERY=<minutes>` |
+| `off` | `STANDBY=off` : pas de copie de cette prod |
+
+Toute autre valeur arrête le déploiement avant de toucher au serveur. Une démo ou un staging
+l'ignore. Le serveur de secours lui-même ne se choisit pas ici : un `STANDBY_HOST` du `.env`
+du dépôt client continue de s'appliquer (voir « [La copie de secours](#la-copie-de-secours) »).
+
 ### L'adresse de l'instance (DNS)
 
 À chaque déploiement, l'adresse de l'instance est pointée vers son serveur, chez OVH, avec
@@ -558,7 +574,9 @@ sauvegardes `pre-move` et `post-move`.
 
 Elle suit le serveur **toute seule** : chaque serveur copie ses prods **en service** vers
 son serveur de secours (dépôt server, `docs/secours.md`), avec son `STANDBY_HOST` (ou celui
-du `.env` du dépôt client). Après un déménagement :
+du `.env` du dépôt client). Sa fréquence, ou son absence, se choisit par client
+(`STANDBY_SETTING`, voir « [La fréquence de la copie de secours d'une prod](#la-fréquence-de-la-copie-de-secours-dune-prod) ») :
+un déménagement la garde, car il recopie le `.env` de l'ancien serveur. Après un déménagement :
 
 - le nouveau serveur copie la prod au quart d'heure suivant (jamais copiée : son tour
   vient tout de suite), **s'il a une copie de secours en place** (`STANDBY_HOST`,

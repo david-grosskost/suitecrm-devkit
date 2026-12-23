@@ -4,6 +4,18 @@ Les versions du devkit sont des tags posés à la main (voir
 [Développement](docs/developpement.md#version-et-propagation)). Ce fichier commence à la
 v0.40.0 : les versions précédentes sont décrites par les pull requests de GitHub.
 
+## v0.48.0
+
+**Qui est concerné** : **le modèle de client et chaque client** (`@v0.48.0` dans leurs
+workflows, devkit `^0.48`, les deux). suitecrm-core et les extensions n'ont rien à faire.
+
+### La copie de secours réglable par client
+
+`deploy.yml` lit la variable facultative `STANDBY_SETTING` de l'environnement `production`
+(`default`, `off`, ou `15` à `1440` minutes) et l'ajoute au `.env` de la prod. Le Suite Manager
+l'écrit. Sans elle, rien ne change. Voir `docs/workflows.md`, « La fréquence de la copie de
+secours d'une prod ».
+
 ## v0.47.0
 
 **Qui est concerné** : **suitecrm-core** (devkit `^0.47`, `@v0.47.0`, les deux). Les clients
