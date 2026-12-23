@@ -105,7 +105,9 @@ par fichier : tant que seuls les workflows sont montés, le job passe avec un av
 1. Docker réglé pour tirer les images de Docker Hub par `mirror.gcr.io` (voir « Sans
    Docker Hub ») ;
 2. clone de [reverse-proxy](https://github.com/david-grosskost/reverse-proxy) et
-   `make app@install` (Traefik, certificat local, réseau `proxy`) ;
+   `make app@install` (Traefik, certificat local, réseau `proxy`), une fois vérifié que rien
+   n'occupe les ports 80 et 443 de `127.0.0.1` (le programme `outbound-proxy` de GitHub, sur
+   `127.0.0.2`, ne gêne pas) ;
 3. `composer install` (le devkit), puis `make app@install` dans le projet : image
    construite, SuiteCRM installé, mots de passe générés ;
 4. installation de **toutes** les extensions du catalogue de l'image (`packages.php install`),
