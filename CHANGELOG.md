@@ -4,6 +4,19 @@ Les versions du devkit sont des tags posés à la main (voir
 [Développement](docs/developpement.md#version-et-propagation)). Ce fichier commence à la
 v0.40.0 : les versions précédentes sont décrites par les pull requests de GitHub.
 
+## v0.48.1
+
+**Qui est concerné** : **le modèle de client et chaque client**, et **suitecrm-core**
+(`@v0.48.1` dans leurs workflows). `composer.json` n'a rien à changer. Les extensions n'ont
+rien à faire.
+
+### Le test de régression ne s'arrête plus à cause du port 443
+
+Certaines machines de GitHub ont un programme à elles, `outbound-proxy`, sur
+`127.0.0.2:443`. `regression.yml` le prenait pour un conflit et s'arrêtait. Traefik écoute
+sur `127.0.0.1` : les deux vivent ensemble. Seul un programme sur cette adresse, ou sur
+toutes, arrête encore le test, avec un message qui dit quoi faire.
+
 ## v0.48.0
 
 **Qui est concerné** : **le modèle de client et chaque client** (`@v0.48.0` dans leurs

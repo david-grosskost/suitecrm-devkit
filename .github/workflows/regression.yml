@@ -49,29 +49,42 @@ jobs:
           sudo systemctl restart docker
           docker info --format 'Miroirs : {{.RegistryConfig.Mirrors}}'
 
-      # Traefik needs ports 80 and 443. Seen once, on a machine just started:
-      # one of them was taken, by an unknown program, and free on the next try.
-      # GitHub's image carries Apache and nginx: stopped if they run. Anything
-      # else gets 30 seconds to leave, then is named.
+      # Traefik listens on 127.0.0.1, ports 80 and 443 (compose.local.yaml of the
+      # reverse proxy). Only a program on that address, or on all of them, is in
+      # its way. GitHub's image carries Apache and nginx: stopped if they run.
+      # Anything else gets 30 seconds to leave, then is named.
+      #
+      # Some of GitHub's machines run outbound-proxy on 127.0.0.2:443
+      # (https://github.com/actions/runner-images/issues/15496). It carries the
+      # network of the machine: never stop it. On its own address, it takes
+      # nothing from Traefik.
       - name: Free ports 80 and 443
         run: |
           sudo systemctl stop apache2 nginx 2>/dev/null || true
           for _ in $(seq 1 15); do
-            busy="$(sudo ss -ltnp | grep -E ':(80|443)[[:space:]]' || true)"
+            busy="$(sudo ss -Hltnp | awk '$4 ~ /^(127\.0\.0\.1|0\.0\.0\.0|\*|\[::\]):(80|443)$/')"
             [ -n "$busy" ] || exit 0
             echo "$busy"
             sleep 2
           done
-          echo "::error title=Port 80 ou 443 déjà pris::$(tr -s ' ' <<< "$busy" | head -1). Relancer le job."
+          echo "::error title=Port 80 ou 443 déjà pris::$(tr -s ' ' <<< "$busy" | head -1). Ce programme empêche Traefik de démarrer. Relancer le job (« Re-run failed jobs ») : il change de machine. Si l'erreur revient, chercher ce programme dans les tickets de github.com/actions/runner-images, sans l'arrêter de force."
           exit 1
 
       # The same reverse proxy as on a developer machine: the project's
       # containers join its network and Traefik serves *.dev.localhost.
+      #
+      # The check of the reverse proxy (app/check.sh) takes any program on port
+      # 443 for a conflict, whatever its address: it would stop on
+      # outbound-proxy. Real conflicts were ruled out by the step above, so for
+      # this step only, ss leaves that one line out.
       - name: Reverse proxy
         run: |
+          mkdir -p "$RUNNER_TEMP/ss"
+          printf '#!/bin/sh\n%s "$@" | grep -vF " 127.0.0.2:443 "\n' "$(command -v ss)" > "$RUNNER_TEMP/ss/ss"
+          chmod +x "$RUNNER_TEMP/ss/ss"
           git clone --depth 1 https://github.com/david-grosskost/reverse-proxy.git "$RUNNER_TEMP/reverse-proxy"
           cd "$RUNNER_TEMP/reverse-proxy"
-          make app@install
+          PATH="$RUNNER_TEMP/ss:$PATH" make app@install
 
       # PHP and Composer of GitHub's machine: the project's Makefile would pull
       # composer:2 from Docker Hub, which limits GitHub's shared addresses (429).
