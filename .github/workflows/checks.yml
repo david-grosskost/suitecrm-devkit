@@ -46,7 +46,7 @@ jobs:
       # composer:2 from Docker Hub, which limits GitHub's shared addresses (429).
       - name: Set up PHP and Composer
         if: github.repository != 'david-grosskost/suitecrm-devkit'
-        uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # 2.40.0
+        uses: shivammathur/setup-php@c91f2a269170e088f7ac26baf75b2ed61772ce8a # 2.41.0
         with:
           php-version: '8.4'
           tools: composer
@@ -125,7 +125,7 @@ jobs:
       # composer:2 from Docker Hub, which limits GitHub's shared addresses (429).
       - name: Set up PHP and Composer
         if: github.repository != 'david-grosskost/suitecrm-devkit'
-        uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # 2.40.0
+        uses: shivammathur/setup-php@c91f2a269170e088f7ac26baf75b2ed61772ce8a # 2.41.0
         with:
           php-version: '8.4'
           tools: composer
@@ -194,7 +194,7 @@ jobs:
       # PHP and Composer of GitHub's machine: see the job quality.
       - name: Set up PHP and Composer
         if: hashFiles('extension.json') != ''
-        uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # 2.40.0
+        uses: shivammathur/setup-php@c91f2a269170e088f7ac26baf75b2ed61772ce8a # 2.41.0
         with:
           php-version: '8.4'
           tools: composer
