@@ -1,10 +1,15 @@
 # suitecrm-devkit
 
+Ce dépôt fait partie de [la plateforme SuiteCRM](https://github.com/david-grosskost/suite-manager/blob/main/docs/plateforme.md) :
+la page à lire en premier.
+
 Outillage partagé par tous les projets SuiteCRM : [suitecrm-core](https://github.com/david-grosskost/suitecrm-core),
 les projets clients et les extensions (`suitecrm-ext-*`). Il apporte, à la même version
 partout :
 
 - les **commandes `make`** (installer, démarrer, réparer, sauvegarder la base, tester…) ;
+- les **fichiers d'une instance** (`instance/` : Compose, réglages) et ce qui la déploie sur
+  un serveur (`deploy/`) ;
 - les **hooks Git** (format des commits, secrets, scripts) et les outils qu'ils utilisent ;
 - les **règles de qualité** (PHP-CS-Fixer, PHPStan niveau max, signatures des classes SuiteCRM) ;
 - les **workflows GitHub Actions** réutilisables (vérifications, test de régression,
@@ -52,7 +57,7 @@ tournent dans des conteneurs.
 |---|---|
 | [Commandes](docs/commandes.md) | toutes les commandes `make`, par domaine, avec leurs paramètres |
 | [Qualité et tests](docs/qualite-et-tests.md) | hooks Git, lint, PHPStan, tests unitaires, smoke test, test de régression |
-| [Workflows GitHub](docs/workflows.md) | vérifications, régression, release, déploiement, données de démo, scan ZAP |
+| [Workflows GitHub](docs/workflows.md) | vérifications, release, déploiement, et la vie d'un client : démo, passage en prod, staging, déménagement, retrait, support |
 | [Extensions](docs/extensions.md) | format d'une extension, paquet du Chargeur de module, module Angular, données de démo |
 | [Réglages GitHub](docs/reglages-github.md) | règles de `main` et des tags, token de release, options à poser sur chaque dépôt |
 | [Développement](docs/developpement.md) | faire évoluer le devkit : conventions des scripts, versions, propagation aux projets |

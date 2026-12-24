@@ -27,11 +27,7 @@ Le [reverse-proxy](https://github.com/david-grosskost/reverse-proxy) n'est pas d
 ### `429 Too Many Requests` ou `authentication required` en téléchargeant une image
 
 Docker Hub limite les téléchargements anonymes par adresse, et les machines de GitHub
-partagent les leurs : un workflow tombait au hasard, souvent dès « Install the devkit »
-(le `Makefile` du projet téléchargeait `composer:2`). C'est arrivé à « Supprimer une
-démo » le 16 décembre 2026.
-
-Depuis la **v0.40.0**, les workflows n'en dépendent plus (voir
+partagent les leurs. Depuis la **v0.40.0**, les workflows n'en dépendent plus (voir
 [Workflows GitHub](workflows.md#sans-docker-hub)) : le devkit s'installe avec le PHP de la
 machine de GitHub, et les images viennent du miroir `mirror.gcr.io`. Si l'erreur revient :
 
