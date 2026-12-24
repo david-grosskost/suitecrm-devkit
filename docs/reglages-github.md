@@ -4,7 +4,8 @@
 pour toutes. Ce qui est dans les fichiers du dépôt (workflows, Dependabot) arrive tout seul
 depuis le modèle ; ce qui est ci-dessous vit dans les réglages GitHub et ne se copie pas.
 
-Le propriétaire du dépôt est le seul à pouvoir les poser.
+Le propriétaire du dépôt est le seul à pouvoir les poser à la main. Pour un **client**, le
+Suite Manager les pose lui-même quand il crée le dépôt (« Passer en prod »).
 
 ## Règle sur `main`
 
@@ -37,22 +38,13 @@ personne ne s'en aperçoive.
 
 Avec 0 approbation, la règle reste utilisable seul **et** mord vraiment : pull request
 obligatoire, CI verte obligatoire. Le jour où une deuxième personne travaille sur le dépôt,
-on monte le compteur à 1 et on retire la dérogation.
+on monte le compteur à 1.
 
-### La dérogation qui reste, et jusqu'à quand
+### Pas de dérogation
 
-**Bypass list** : le rôle **Repository admin**, en mode **Pull requests** uniquement.
-
-Elle n'existe que pour une raison : release-please crée sa pull request de version avec le
-jeton par défaut de GitHub Actions, et GitHub ne déclenche aucun workflow sur une pull
-request créée par ce jeton — pour éviter les boucles. Les contrôles ne se posent donc
-jamais sur une PR de release, qui resterait bloquée indéfiniment.
-
-Les dépôts dont release-please passe par la **GitHub App** du suite-manager (ci-dessous)
-n'ont pas ce problème et **ne doivent pas avoir de dérogation du tout** : retirer le rôle
-de la *Bypass list* une fois leur première pull request de version passée avec l'App.
-
-Jamais le mode **Always** : il autorise aussi les pushes directs sur `main`.
+**Bypass list** : vide. Release-please ouvre ses pull requests de version au nom de la
+**GitHub App** du suite-manager (ci-dessous) : leur CI se lance seule, et la règle s'applique
+à elles comme aux autres.
 
 ## Règle sur les tags de version
 
@@ -73,10 +65,10 @@ qu'il trouve :
    Secrets and variables → Actions** du dépôt. Le suite-manager les pose lui-même ; à la main,
    la clé se colle **dans l'interface de GitHub uniquement**. Le workflow en tire un jeton
    d'une heure, limité au dépôt, avec `Contents` et `Pull requests` en écriture.
-2. **`RELEASE_TOKEN`**, l'ancienne façon : un *fine-grained personal access token* (mêmes
-   permissions), à retirer du dépôt une fois l'App en place.
+2. **`RELEASE_TOKEN`**, l'ancienne façon : un jeton personnel, à retirer du dépôt s'il en
+   reste un.
 3. À défaut, le jeton de GitHub Actions : la CI des pull requests de version ne démarre
-   pas seule et la dérogation ci-dessus est nécessaire.
+   pas seule, il faut cliquer sur **Approve workflows to run**.
 
 Les noms commencent par `SUITE_MANAGER_` : GitHub refuse les secrets et variables qui
 commencent par `GITHUB_`.

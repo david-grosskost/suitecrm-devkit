@@ -6,11 +6,26 @@ Le devkit publie des workflows **réutilisables** : chaque projet les appelle de
 ```yaml
 jobs:
   checks:
-    uses: david-grosskost/suitecrm-devkit/.github/workflows/checks.yml@v0.29.0
+    uses: david-grosskost/suitecrm-devkit/.github/workflows/checks.yml@vX.Y.Z
 ```
 
 Ils lancent les mêmes commandes `make` que sur un poste. Le détail de chaque paramètre est
 en tête du fichier du workflow.
+
+**Dans cette page :**
+
+- La CI : [Sans Docker Hub](#sans-docker-hub), [Contrôles obligatoires](#contrôles-obligatoires),
+  [Essai d'installation d'une extension](#essai-dinstallation-dune-extension),
+  [Test de régression](#test-de-régression-dans-la-ci), [Release](#release)
+- [Déploiement](#déploiement) : [e-mails d'une prod](#les-e-mails-dune-prod),
+  [copie de secours](#la-fréquence-de-la-copie-de-secours-dune-prod),
+  [adresse (DNS)](#ladresse-de-linstance-dns)
+- [Démos pour un client](#démos-pour-un-client) : [mettre à jour](#mettre-une-démo-à-jour)
+- La vie d'un client : [passage en prod](#passage-dune-démo-en-prod),
+  [clés de déploiement](#clés-de-déploiement-des-clients), [staging](#staging-dun-client),
+  [livrer un lot d'extensions](#livrer-un-lot-dextensions),
+  [déménager](#déménager-une-instance), [retirer](#retirer-un-client),
+  [support](#support-dun-client)
 
 | Workflow | Quand | Ce qu'il fait |
 |---|---|---|
@@ -37,8 +52,8 @@ en tête du fichier du workflow.
 ## Sans Docker Hub
 
 Les machines de GitHub partagent leurs adresses, et Docker Hub limite les téléchargements
-anonymes par adresse : un workflow pouvait tomber au hasard sur « authentication required »
-ou « 429 Too Many Requests » (« Supprimer une démo », 16 décembre 2026). Depuis la v0.40.0 :
+anonymes par adresse : un workflow tomberait au hasard sur « authentication required » ou
+« 429 Too Many Requests ». Pour l'éviter :
 
 - **Le devkit s'installe sans Docker** : l'étape « Install the devkit » prend le PHP 8.4 et
   le Composer de la machine de GitHub (`shivammathur/setup-php`), puis
@@ -127,11 +142,10 @@ Une release se fait en mergeant la pull request « chore(main): release x.y.z »
 release-please ouvre et tient à jour. Sa version vient des commits depuis la précédente
 (`feat` → mineure, `fix` → correctif ; en 0.x, `feat` monte le deuxième chiffre).
 
-Elle est ouverte au nom de la GitHub App du suite-manager quand le dépôt en a les
-réglages (`SUITE_MANAGER_APP_CLIENT_ID`, `SUITE_MANAGER_APP_PRIVATE_KEY`), sinon avec
-`RELEASE_TOKEN`. Sans l'un ni l'autre, c'est le jeton de GitHub Actions : sa CI ne démarre
-qu'après **Approve workflows to run**, et la règle de `main` demande une dérogation pour la
-merger (voir [Réglages GitHub](reglages-github.md#jeton-de-release--la-github-app)).
+Elle est ouverte au nom de la GitHub App du suite-manager, dont le dépôt a les réglages
+(`SUITE_MANAGER_APP_CLIENT_ID`, `SUITE_MANAGER_APP_PRIVATE_KEY`). Sans eux, c'est le jeton de
+GitHub Actions : sa CI ne démarre qu'après **Approve workflows to run** (voir
+[Réglages GitHub](reglages-github.md#jeton-de-release--la-github-app)).
 
 Une image n'est scannée qu'à sa construction : une faille publiée après n'est vue que par
 le scan hebdomadaire (`scan.yml`), que le core et chaque client appellent :
@@ -254,10 +268,11 @@ Le workflow « Créer une démo » du projet les enchaîne :
 Les deux administrateurs :
 
 - **le commercial**, qui peaufine la démo : le même identifiant et le même mot de passe sur
-  toutes les démos. Le mot de passe n'est écrit nulle part : seule son empreinte est dans le
-  secret `SALES_PASSWORD_HASH` (`make user@password-hash` du projet). Nom et adresse dans les
-  variables `SALES_FIRST_NAME`, `SALES_LAST_NAME`, `SALES_EMAIL` (`SALES_LOGIN` en option :
-  `prenom.nom` par défaut) ;
+  toutes les démos. Il se règle dans le Suite Manager (**Projets › Configuration › Compte
+  commercial des démos**), qui écrit l'empreinte du mot de passe dans le secret
+  `SALES_PASSWORD_HASH`, et le nom et l'adresse dans les variables `SALES_FIRST_NAME`,
+  `SALES_LAST_NAME`, `SALES_EMAIL` (`SALES_LOGIN` en option, à la main : `prenom.nom` par
+  défaut) ;
 - **le prospect** : un mot de passe à usage unique ; SuiteCRM lui demande le sien à la
   première connexion. Depuis le suite-manager, seule son empreinte arrive
   (`prospect_password_hash`) : le mot de passe a été affiché une fois au commercial et n'est
@@ -359,8 +374,7 @@ donne en entrées : `demo_host` et `demo_host_key` (sa clé d'hôte, une ligne d
 `known_hosts` sans l'hôte), vérifiées comme `server_host` dans `deploy.yml` ; la ligne
 `<demo_host> <demo_host_key>` s'ajoute alors au `known_hosts` de la machine de GitHub.
 Sans ces entrées, la variable de dépôt `DEMO_DEPLOY_HOST`, dont la clé doit être dans
-`DEPLOY_KNOWN_HOSTS` (rien ne change pour Cyclo Simon et LudoGeek). Dans les deux cas,
-`DEPLOY_SSH_KEY` ouvre les deux serveurs.
+`DEPLOY_KNOWN_HOSTS`. Dans les deux cas, `DEPLOY_SSH_KEY` ouvre les deux serveurs.
 
 **Risque** : une démo sur un autre serveur que celui prévu suppose que la clé du dépôt
 client y soit autorisée (« Autoriser une clé », ci-dessous) ; sinon la capture échoue avant
@@ -524,16 +538,16 @@ cd /srv/suitecrm/<instance> && bash server.sh retire <instance>
 ```
 
 Refusé si l'instance n'a pas déménagé (`MOVED_TO`) ou si elle tourne ; données comprises,
-après confirmation par son nom. Depuis la v0.42.1, le déménagement laisse à l'ancienne
-instance le `server.sh` du devkit qui l'a déménagée, qui connaît `retire`. Pour une
+après confirmation par son nom. Les données sont sur le nouveau serveur et dans les
+sauvegardes `pre-move` et `post-move`.
+
+Le déménagement laisse à l'ancienne instance un `server.sh` qui connaît `retire`. Pour une
 instance déménagée avec la v0.42.0, le sien est l'ancien : prendre d'abord celui du
 devkit :
 
 ```bash
 cd /srv/suitecrm/<instance> && curl -fsSL -o server.sh https://raw.githubusercontent.com/david-grosskost/suitecrm-devkit/v0.42.1/deploy/server.sh
 ```
- Les données sont sur le nouveau serveur et dans les
-sauvegardes `pre-move` et `post-move`.
 
 ### Les échecs
 
@@ -581,7 +595,8 @@ du `.env` du dépôt client). Sa fréquence, ou son absence, se choisit par clie
 un déménagement la garde, car il recopie le `.env` de l'ancien serveur. Après un déménagement :
 
 - le nouveau serveur copie la prod au quart d'heure suivant (jamais copiée : son tour
-  vient tout de suite), **s'il a une copie de secours en place** (`STANDBY_HOST`,
+  vient tout de suite ; `make standby@run INSTANCE=<instance>` pour ne pas attendre),
+  **s'il a une copie de secours en place** (`STANDBY_HOST`,
   `standby@init`, `standby@authorize`, `standby@schedule`). Sinon, aucune copie : la
   mettre en place avant de déménager. Son serveur de secours télécharge l'image la nuit
   suivante (`standby@prepare`) ; d'ici là, une bascule la télécharge ;
@@ -592,15 +607,8 @@ un déménagement la garde, car il recopie le `.env` de l'ancien serveur. Après
   `cd /srv/server && make standby@forget INSTANCE=<instance>` (refusé tant que le dossier
   de l'instance existe) ;
 - si le `.env` du dépôt client fixe `STANDBY_HOST` et qu'il vaut le nouveau serveur, la
-  prod se copierait sur son propre serveur : le changer dans le dépôt client (pull request)
-  avant de déménager.
-
-Ce qui manque au dépôt server pour que ce soit sans surprise (non fait ici) : refuser un
-`STANDBY_HOST` égal au serveur lui-même ; une copie immédiate d'une seule instance
-(`standby@run INSTANCE=…` : aujourd'hui `STANDBY_FORCE=1` copie tout) et le
-téléchargement de son image sur le serveur de secours juste après un déménagement ;
-`standby@forget` accepté pour une instance marquée `MOVED_TO` (sans attendre `retire`) ;
-une alerte quand un serveur fait tourner une prod sans copie de secours en place.
+  copie est refusée (la prod se copierait sur son propre serveur) : le changer dans le dépôt
+  client (pull request) avant de déménager.
 
 ### Le staging
 

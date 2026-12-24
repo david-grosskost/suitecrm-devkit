@@ -100,8 +100,8 @@ Les autres contrôles lisent le code ; celui-ci **installe** l'extension, comme 
    de `INSTALL_CHECK_PATHS`.
 
 Il échoue si une page ne répond pas HTTP 200, ou si les journaux contiennent
-`PHP Fatal error`, `PHP Parse error` ou `Uncaught`. L'image n'écrit pas les erreurs PHP dans
-ses journaux (`log_errors` à `Off`) : l'essai l'active pour lui.
+`PHP Fatal error`, `PHP Parse error` ou `Uncaught`. Les images de suitecrm-core d'avant la
+0.35.1 n'écrivent pas les erreurs PHP dans leurs journaux : l'essai l'active lui-même.
 
 Une adresse de `INSTALL_CHECK_PATHS` commence par `/legacy/` ou `/api/`. Une adresse avec
 `#` (écrans SuiteCRM 8) est refusée : ce qui suit `#` ne va jamais jusqu'au serveur.

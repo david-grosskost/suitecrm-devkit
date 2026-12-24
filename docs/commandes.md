@@ -1,8 +1,8 @@
 # Commandes
 
 `make` sans argument liste les commandes disponibles dans le projet : celles du devkit et
-celles que le projet ajoute dans son `.make/*.mk` (par exemple `db@seed` ou
-`extensions@install` dans suitecrm-core). Toutes suivent la forme `make <domaine>@<action>`
+celles que le projet ajoute dans son `.make/*.mk` (par exemple `i18n@missing` dans
+suitecrm-core). Toutes suivent la forme `make <domaine>@<action>`
 et affichent les commandes Docker qu'elles lancent.
 
 Nommer une commande : un domaine générique (`app`, `db`, `user`…) plutôt qu'un domaine par
@@ -21,10 +21,14 @@ Les paramètres se passent sur la ligne de commande : `make app@logs SERVICE=db`
 |---|---|---|
 | `APP_ENV` | `app@*`, `db@dump`, `test@smoke` | `local` (défaut), `demo` ou `prod` ; enregistré dans `.env.local` à l'installation |
 | `APP_HOST` | `app@install` | adresse de l'instance, obligatoire hors local |
+| `DATA` | `app@install` | `prod` ou `demo` : une copie pour le support (voir plus bas) ; avec `demo`, `DEMO`, `DEMO_HOST` et `DEMO_HOST_KEY` |
 | `SERVICE` | `app@logs` | service suivi : `app` (défaut), `db`, `cron`… |
 | `PACKAGES` | `composer@update` | paquets à mettre à jour ; tous sans lui |
 | `NAME` | `db@dump` | étiquette ajoutée au nom du dump |
-| `FILE` | `db@restore` | dump à restaurer ; le plus récent sans lui |
+| `FILE` | `db@restore`, `logo@set` | dump à restaurer (le plus récent sans lui) ; image du logo |
+| `SEEDERS`, `COUNT` | `db@seed` | seeders à charger ; nombre de comptes générés |
+| `SLUGS` | `extensions@install`, `extensions@uninstall` | extensions, séparées par des espaces |
+| `CORE_VERSION`, `KEEP` | `extension@install-check` | version de l'image essayée ; `1` garde l'instance |
 | `IMAGE` | `security@image` | image Docker à scanner |
 | `URL` | `security@zap` | adresse de l'instance à scanner |
 | `SMOKE_IP` | `test@smoke` | adresse IP d'un serveur : l'instance y est testée quoi que dise le DNS (déménagement) |
@@ -88,7 +92,6 @@ commande complète (« Installer en local » sur la fiche de la démo).
 |---|---|
 | `db@dump` | écrit la base dans `.tools/dumps/<slug>-<date>[-<NAME>].sql.gz` (jamais versionné) |
 | `db@restore` | restaure un dump, **en local uniquement** : demande confirmation, fait d'abord un dump `before-restore`, puis vide le cache de SuiteCRM 8 |
-
 | `db@seed` | charge les données de démo de l'image (`SEEDERS="core/contacts"`, `COUNT=200`) ; jamais en prod |
 | `db@unseed` | retire les données de démo, et elles seules : ce qui a été saisi à la main reste |
 
@@ -141,7 +144,7 @@ sur un serveur.
 | Commande | Rôle |
 |---|---|
 | `user@create` | crée ou met à jour un administrateur (`USER_FIRST_NAME`, `USER_LAST_NAME`, `USER_EMAIL`, `USER_NAME` facultatif : `prenom.nom`) ; mot de passe tapé masqué, ou Entrée pour un mot de passe à usage unique |
-| `user@password-hash` | empreinte d'un mot de passe, pour le secret GitHub `SALES_PASSWORD_HASH` |
+| `user@password-hash` | empreinte d'un mot de passe, au format de SuiteCRM. Le compte commercial des démos, lui, se règle dans le Suite Manager |
 | `logo@set` | pose le logo de l'instance (`FILE=…`, PNG, JPEG ou GIF ; sous Git Bash, `F:` s'écrit `/f/`) |
 | `extensions@list` / `@install` / `@uninstall` | extensions de l'instance (`SLUGS="pwa login-background"`), comme le Chargeur de module |
 

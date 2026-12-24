@@ -17,9 +17,8 @@ Une commande `make <domaine>@<action>` lance `.make/scripts/<domaine>/<action>.s
 4. L'ajouter à [Commandes](commandes.md).
 
 Une commande propre à un projet va dans le `.make/<domaine>.mk` du projet, pas dans le
-devkit (ex. `db@seed`, `extensions@install` dans suitecrm-core). Attention aux noms de
-variables : un `.mk` du projet et un `.mk` du devkit sont inclus ensemble, deux variables
-de même nom s'écrasent (ex. `DB_SCRIPTS` dans le core, `DB_DUMP_SCRIPTS` dans le devkit).
+devkit (ex. `i18n@missing` dans suitecrm-core). Attention aux noms de variables : un `.mk` du
+projet et un `.mk` du devkit sont inclus ensemble, deux variables de même nom s'écrasent.
 
 ### Conventions des scripts
 
