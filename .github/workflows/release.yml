@@ -71,7 +71,7 @@ jobs:
       # needed to merge a release.
       - id: app-token
         if: vars.SUITE_MANAGER_APP_CLIENT_ID != ''
-        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
         with:
           client-id: ${{ vars.SUITE_MANAGER_APP_CLIENT_ID }}
           private-key: ${{ secrets.SUITE_MANAGER_APP_PRIVATE_KEY }}
@@ -79,7 +79,7 @@ jobs:
           permission-pull-requests: write
 
       - id: release
-        uses: googleapis/release-please-action@45996ed1f6d02564a971a2fa1b5860e934307cf7 # v5.0.0
+        uses: googleapis/release-please-action@27f1e904f8f8f51ba798e71484ab92895a74d0dc # v5.0.4
         with:
           token: ${{ steps.app-token.outputs.token || secrets.RELEASE_TOKEN || github.token }}
           config-file: release-please-config.json
@@ -133,7 +133,7 @@ jobs:
       # PHP and Composer of GitHub's machine: the project's Makefile would pull
       # composer:2 from Docker Hub, which limits GitHub's shared addresses (429).
       - name: Set up PHP and Composer
-        uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # 2.40.0
+        uses: shivammathur/setup-php@c91f2a269170e088f7ac26baf75b2ed61772ce8a # 2.41.0
         with:
           php-version: '8.4'
           tools: composer
@@ -168,7 +168,7 @@ jobs:
       # composer:2 from Docker Hub, which limits GitHub's shared addresses (429).
       - name: Set up PHP and Composer
         if: hashFiles('extension.json') != ''
-        uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # 2.40.0
+        uses: shivammathur/setup-php@c91f2a269170e088f7ac26baf75b2ed61772ce8a # 2.41.0
         with:
           php-version: '8.4'
           tools: composer
