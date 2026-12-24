@@ -101,7 +101,8 @@ Pour une nouvelle : un développeur (ou la personne, sur GitHub) crée le dépô
   pose avant le premier merge, en suivant `docs/reglages-github.md` du devkit : Actions
   autorisées à créer des pull requests (sinon pas de release), règle `main` (pull request
   obligatoire, 0 approbation, checks `checks / commit-msg` et `checks / quality`, squash),
-  suppression automatique des branches fusionnées. Tu ne peux pas les poser : demande-les.
+  suppression automatique des branches fusionnées. Le check `checks / quality` ne s'ajoute à
+  la règle qu'après la PR de renommage ci-dessous. Tu ne peux pas les poser : demande-les.
 - **Renommer le paquet sur `main` d'abord**, dans une petite PR à part
   (`chore: rename the package`) : dans `composer.json`, `name` en
   `david-grosskost/suitecrm-ext-<slug>` et `description`. Composer prend le nom du paquet sur
@@ -109,7 +110,8 @@ Pour une nouvelle : un développeur (ou la personne, sur GitHub) crée le dépô
   dans le core répond « could not be found in any version ». Mettre exactement le même texte
   que dans la branche de travail, pour éviter un conflit au merge. Le check
   `extension@validate` de cette PR échoue (le slug de `extension.json` est encore `exemple`) :
-  c'est attendu, l'administrateur la fusionne en contournant la règle.
+  c'est attendu, elle se fusionne ainsi tant que `checks / quality` n'est pas encore
+  obligatoire. Demander ensuite au propriétaire de l'ajouter à la règle `main`.
 - Dependabot ouvre aussitôt des PR qui passent le devkit à sa dernière version : une pour
   `composer.json`, une pour les workflows (une seule des deux si l'autre est déjà à jour).
   Les fusionner toutes d'abord : les deux doivent nommer la même version.
