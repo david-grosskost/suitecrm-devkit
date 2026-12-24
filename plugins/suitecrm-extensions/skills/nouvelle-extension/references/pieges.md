@@ -12,7 +12,8 @@
   réglage Actions du dépôt pas fait (étape 3 du SKILL.md).
 - Merge impossible alors que tout est vert : la règle de `main` exige une approbation, que
   l'auteur ne peut pas se donner. La règle doit être à **0 approbation** (voir
-  `docs/reglages-github.md` du devkit) ; d'ici là, un administrateur merge en contournant.
+  `docs/reglages-github.md` du devkit) : demander au propriétaire de la corriger, jamais de
+  dérogation.
 - Essai dans le core : « could not be found in any version » alors que la branche est
   poussée : le paquet porte encore le nom du modèle sur `main` (étape 3 du SKILL.md).
 - `/docker-entrypoint.sh: exec: update: not found` : `composer.json` invalide (virgule
@@ -107,7 +108,8 @@
   raccourcir sur GitHub (le contrôle repart) ; viser 65, GitHub ajoute ` (#NN)` au merge.
 - La pull request de release (« chore(main): release x.y.z ») ne lance pas sa CI : elle a été
   ouverte avec le jeton de GitHub Actions. **Approve workflows to run** dans la PR, puis la
-  merger (dérogation administrateur, voir `docs/reglages-github.md` du devkit).
+  merger une fois la CI verte. Pour les suivantes, donner au dépôt les réglages de la GitHub
+  App (voir `docs/reglages-github.md` du devkit).
 - Libellé encore en anglais alors qu'il est traduit dans l'extension : cache de SuiteCRM 8.
   `make app@repair` (réparation rapide et vidage de `cache/prod`), puis Ctrl+F5. Un texte écrit
   en dur dans un template Angular de SuiteCRM (« Back To Top » du pied de page) n'est pas un

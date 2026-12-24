@@ -18,7 +18,9 @@ SuiteCRM n'est jamais recompilé**, ni dans le core ni sur le serveur.
   `$extensions['<Nom>']` au paramètre `extensions` du conteneur, avec
   `'remoteEntry' => '../extensions/<Nom>/remoteEntry.js'`, `'remoteName' => '<Nom>'`,
   `'enabled' => true`. Le core copie `public/` dans `extensions/<Nom>/public/`, et SuiteCRM le
-  recopie dans `public/extensions/<Nom>/` en reconstruisant son cache.
+  recopie dans `public/extensions/<Nom>/` en reconstruisant son cache. Sa `version` est tenue
+  par release-please : `"extra-files": ["config/extension.php"]` sous `"packages"` › `"."` dans
+  `release-please-config.json`, et `// x-release-please-version` en fin de ligne `'version'`.
 - **Le travail se fait dans le constructeur de `ExtensionModule`** : SuiteCRM 8.10 n'appelle
   jamais son `init()`. Les services de SuiteCRM s'injectent par le constructeur
   (`import {…} from 'core'`, bibliothèque partagée). Un `console.info('<slug> : chargé…')`
